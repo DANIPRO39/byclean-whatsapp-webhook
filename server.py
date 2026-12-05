@@ -9,6 +9,9 @@ Endpoints:
   GET  /health    Liveness check
   GET  /privacy   Privacy policy (public page — Meta requires this URL
                   to publish the app)
+  GET  /inbox     Owner's inbox (Daniel only): incoming/outgoing messages
+                  and bookings, newest first. Requires ?key=<INBOX_KEY>;
+                  returns 403 unless INBOX_KEY is set and matches.
   GET  /_debug/outbox   (DRY_RUN=1 only) messages the server would have sent
 
 Conversation flow (see ../files/fluxo-atendimento-whatsapp.md):
@@ -42,6 +45,9 @@ Env vars (see .env.example — never commit real tokens):
   SEEN_FILE         default <this dir>/seen.json (message ids already processed)
   BOOKINGS_FILE     default <this dir>/bookings.jsonl
   OUTBOX_FILE       default <this dir>/outbox.jsonl
+  INBOX_FILE        default <this dir>/inbox.jsonl (last ~500 messages)
+  INBOX_KEY         secret key for GET /inbox (?key=...); unset = page
+                    always returns 403 (never open by default)
   CALENDAR_ENABLED  1 (default) or 0
   DRY_RUN           1 = never call Graph API / never create calendar events
   TZ                default America/Recife
@@ -49,6 +55,7 @@ Env vars (see .env.example — never commit real tokens):
 
 import hashlib
 import hmac
+import html
 import json
 import os
 import re
@@ -76,6 +83,9 @@ DRY_RUN = os.environ.get("DRY_RUN", "0") == "1"
 STATE_FILE = os.environ.get("STATE_FILE", os.path.join(BASE_DIR, "state.json"))
 BOOKINGS_FILE = os.environ.get("BOOKINGS_FILE", os.path.join(BASE_DIR, "bookings.jsonl"))
 OUTBOX_FILE = os.environ.get("OUTBOX_FILE", os.path.join(BASE_DIR, "outbox.jsonl"))
+INBOX_FILE = os.environ.get("INBOX_FILE", os.path.join(BASE_DIR, "inbox.jsonl"))
+INBOX_KEY = os.environ.get("INBOX_KEY", "")
+_INBOX_MAX = 500
 SEEN_FILE = os.environ.get("SEEN_FILE", os.path.join(BASE_DIR, "seen.json"))
 GWS_CLI = "/opt/hatch/bin/hatch_gws_cli"
 
@@ -258,6 +268,104 @@ def record_outbox(to, text):
     return entry
 
 
+def record_inbox(direction, phone, text, name=None):
+    """Append one message to the owner's inbox log (inbox.jsonl).
+
+    direction: "in" (client -> Byclean) or "out" (Byclean -> client).
+    This file is the ONLY place message bodies are stored — stdout
+    logs never contain them. Kept to the last _INBOX_MAX entries.
+    Call under _lock (send_whatsapp / webhook handler both hold it
+    only for the state, so take it here)."""
+    entry = {"at": datetime.now(TZ).isoformat(), "dir": direction,
+             "phone": phone, "name": name, "text": text}
+    with _lock:
+        lines = []
+        try:
+            with open(INBOX_FILE, encoding="utf-8") as f:
+                lines = [l for l in f if l.strip()]
+        except FileNotFoundError:
+            pass
+        lines = lines[-(_INBOX_MAX - 1):]
+        lines.append(json.dumps(entry, ensure_ascii=False) + "\n")
+        tmp = INBOX_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+        os.replace(tmp, INBOX_FILE)
+    return entry
+
+
+def load_inbox():
+    try:
+        with open(INBOX_FILE, encoding="utf-8") as f:
+            return [json.loads(l) for l in f if l.strip()]
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+
+
+def load_bookings():
+    try:
+        with open(BOOKINGS_FILE, encoding="utf-8") as f:
+            return [json.loads(l) for l in f if l.strip()]
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+
+
+def render_inbox():
+    """HTML inbox page for Daniel: messages + bookings, newest first.
+    All user-supplied text is escaped. No external assets."""
+    msgs = load_inbox()[::-1]
+    bookings = load_bookings()[::-1]
+    rows = []
+    for m in msgs:
+        when = m.get("at", "")[:16].replace("T", " ")
+        who = "Cliente" if m.get("dir") == "in" else "By Clean"
+        name = m.get("name")
+        who_txt = f"{who} ({html.escape(name)})" if name and m.get("dir") == "in" else who
+        rows.append(
+            f'<div class="msg {html.escape(m.get("dir", ""))}">'
+            f'<div class="meta">{html.escape(who_txt)} · '
+            f'{html.escape(m.get("phone", ""))} · {html.escape(when)}</div>'
+            f'<div class="text">{html.escape(m.get("text", ""))}</div></div>')
+    msg_html = "\n".join(rows) or "<p>Nenhuma mensagem ainda.</p>"
+    brows = []
+    for b in bookings:
+        price = money(b["price"]) if b.get("price") else "preço a confirmar"
+        brows.append(
+            f'<div class="booking"><b>{html.escape(b.get("service_label", ""))}</b> — '
+            f'{html.escape(price)}<br>'
+            f'{html.escape(str(b.get("date", "")))} às '
+            f'{html.escape(str(b.get("hour", "")))}:00<br>'
+            f'{html.escape(b.get("address", ""))}<br>'
+            f'Cliente: {html.escape(b.get("customer_phone", ""))} · '
+            f'{html.escape(b.get("status", ""))}</div>')
+    book_html = "\n".join(brows) or "<p>Nenhum agendamento ainda.</p>"
+    return f"""<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caixa de entrada — By Clean</title>
+<style>
+body{{font-family:sans-serif;max-width:640px;margin:0 auto;padding:12px}}
+.msg{{border:1px solid #ccc;border-radius:8px;padding:8px;margin:8px 0}}
+.msg.out{{background:#e8f5e9}}
+.msg.in{{background:#fff}}
+.meta{{font-size:12px;color:#555;margin-bottom:4px}}
+.text{{white-space:pre-wrap;word-break:break-word}}
+.booking{{border:1px solid #ccc;border-radius:8px;padding:8px;margin:8px 0;background:#fff8e1}}
+</style>
+</head>
+<body>
+<h1>Caixa de entrada — By Clean</h1>
+<h2>Agendamentos</h2>
+{book_html}
+<h2>Mensagens</h2>
+{msg_html}
+</body>
+</html>
+"""
+
+
 # ---------------------------------------------------------------- calendar
 def _run_gws(args, timeout=20):
     try:
@@ -315,7 +423,10 @@ def create_calendar_event(booking):
 
 # ---------------------------------------------------------------- sending
 def send_whatsapp(to, text):
-    """Send a text via the Cloud API, or record it in the outbox in dry-run."""
+    """Send a text via the Cloud API, or record it in the outbox in dry-run.
+    Every reply is also recorded in the owner's inbox log (inbox.jsonl)
+    so Daniel can read the conversation in GET /inbox."""
+    record_inbox("out", to, text)
     if DRY_RUN or not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
         record_outbox(to, text)
         # Log only the recipient — never the text: confirmation replies
@@ -677,6 +788,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, "ok")
         if parsed.path == "/privacy":
             return self._send(200, PRIVACY_HTML, "text/html; charset=utf-8")
+        if parsed.path == "/inbox":
+            qs = parse_qs(parsed.query)
+            key = qs.get("key", [""])[0]
+            # Never open by default: unset key means always 403.
+            if not INBOX_KEY or not key or not hmac.compare_digest(key, INBOX_KEY):
+                return self._send(403, "forbidden")
+            return self._send(200, render_inbox(), "text/html; charset=utf-8")
         if parsed.path == "/webhook":
             qs = parse_qs(parsed.query)
             mode = qs.get("hub.mode", [""])[0]
@@ -735,6 +853,9 @@ class Handler(BaseHTTPRequestHandler):
                     print(f"[webhook] duplicate delivery skipped: {msg_id}",
                           flush=True)
                     continue
+            # Record the incoming message for the owner's inbox page.
+            # (Bodies live only in inbox.jsonl, never in stdout logs.)
+            record_inbox("in", phone, text, name)
             if is_out_of_hours() and phone not in load_state():
                 # First message outside business hours gets the spec's
                 # out-of-hours auto-reply; the message itself is not

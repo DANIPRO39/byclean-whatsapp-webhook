@@ -3,6 +3,7 @@
 state.json
 bookings.jsonl
 outbox.jsonl
+inbox.jsonl
 seen.json
 bin/
 __pycache__/

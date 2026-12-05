@@ -148,6 +148,33 @@ mensagem recebe a resposta automática de fora de horário do fluxo.
   Atualizada em 05/12/2026. Nenhum endereço, CNPJ ou registro de
   empresa foi inventado — só os canais de contato reais.
 
+## Inbox — caixa de entrada do Daniel (2026-12-05)
+
+O número da Byclean é só API — não existe caixa de entrada no
+WhatsApp Business nem no Gerenciador da Meta. Por isso o servidor
+tem a sua própria página:
+
+- **URL:** `GET /inbox?key=<INBOX_KEY>` —
+  `https://byclean-whatsapp-webhook.onrender.com/inbox?key=<sua-chave>`
+- Mostra, do mais recente para o mais antigo: **agendamentos**
+  (serviço, preço, dia/hora, endereço, telefone do cliente, status)
+  e **mensagens** (quem mandou, telefone, texto, horário) — recebidas
+  e respostas enviadas.
+- As mensagens ficam em `inbox.jsonl` (últimas ~500, arquivo
+  append-only no servidor). O corpo das mensagens **só** existe
+  nesse arquivo — os logs do Render continuam sem o corpo.
+- **Proteção:** a página exige `?key=<INBOX_KEY>`. Se `INBOX_KEY`
+  não estiver configurada, a página sempre responde 403 (nunca
+  aberta por padrão). A chave é um segredo como o token: não
+  compartilhe a URL com a chave, não commite o `.env`.
+- **Para ligar no Render:** no painel do serviço, em Environment,
+  adicione `INBOX_KEY` com o mesmo valor gerado no `.env` local e
+  faça o redeploy. Sem essa variável, `/inbox` continua 403.
+- **Limite honesto do plano gratuito:** o filesystem do Render é
+  efêmero — o histórico da caixa de entrada **se perde a cada
+  redeploy ou reinício do serviço**. A página mostra o que chegou
+  desde o último deploy; não é um arquivo permanente.
+
 ## Log de entrega — o que procurar nos logs do Render (2026-12-05)
 
 Depois do mistério do teste real (a Meta disse "enviado com sucesso"
@@ -185,6 +212,9 @@ apenas destinatário + tamanho.
 ```
 $ python3 test_server.py
 60 checks no total (55 anteriores + 5 novos da página /privacy)
++ 7 novos da caixa de entrada /inbox (403 sem chave, 403 com chave
+errada, 200 com a chave certa, registro da mensagem recebida e da
+resposta, exibição da mensagem e do agendamento na página)
 ```
 
 Nota: a suíte depende do horário — os testes de fluxo só passam

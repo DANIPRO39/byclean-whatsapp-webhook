@@ -49,10 +49,12 @@ def start_server(port, calendar_enabled, log_path=None):
         "STATE_FILE": os.path.join(TMP, f"state-{port}.json"),
         "BOOKINGS_FILE": os.path.join(TMP, f"bookings-{port}.jsonl"),
         "OUTBOX_FILE": os.path.join(TMP, f"outbox-{port}.jsonl"),
+        "INBOX_FILE": os.path.join(TMP, f"inbox-{port}.jsonl"),
+        "INBOX_KEY": "test-inbox-key-123",
         "SEEN_FILE": os.path.join(TMP, f"seen-{port}.json"),
     })
     for f in (env["STATE_FILE"], env["BOOKINGS_FILE"], env["OUTBOX_FILE"],
-              env["SEEN_FILE"]):
+              env["INBOX_FILE"], env["SEEN_FILE"]):
         if os.path.exists(f):
             os.remove(f)
     if log_path:
@@ -178,6 +180,14 @@ def bookings(port):
         return [json.loads(l) for l in f if l.strip()]
 
 
+def inbox_entries(port):
+    path = os.path.join(TMP, f"inbox-{port}.jsonl")
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(l) for l in f if l.strip()]
+
+
 def main():
     sys.path.insert(0, HERE)
     import server  # noqa: E402  (unit-test the pure functions directly)
@@ -234,6 +244,31 @@ def main():
                               {"entry": [{"changes": [{"value": {"messages": []},
                                                       "field": "messages"}]}]})
         check("status-only payload -> 200, no reply", status == 200 and outbox(18099) == [])
+
+        print("== http: inbox is key-protected and records messages ==")
+        # Time-independent: whatever the reply is (greeting in hours,
+        # out-of-hours auto-reply after 18:00), the incoming text and
+        # the outgoing reply must both land in the inbox.
+        status, _ = http_get(18099, "/inbox")
+        check("inbox without key -> 403", status == 403)
+        status, _ = http_get(18099, "/inbox?key=wrong-key")
+        check("inbox with wrong key -> 403", status == 403)
+        status, body = http_get(18099, "/inbox?key=test-inbox-key-123")
+        check("inbox with correct key -> 200",
+              status == 200 and "Caixa de entrada" in body, body[:200])
+        phone_inbox = "5581999990007"
+        send_msg(18099, phone_inbox, "sofá")
+        entries = inbox_entries(18099)
+        check("incoming message recorded in inbox.jsonl",
+              any(e["dir"] == "in" and e["phone"] == phone_inbox
+                  and e["text"] == "sofá" for e in entries),
+              json.dumps(entries))
+        check("outgoing reply recorded in inbox.jsonl",
+              any(e["dir"] == "out" and e["phone"] == phone_inbox
+                  for e in entries), json.dumps(entries))
+        status, body = http_get(18099, "/inbox?key=test-inbox-key-123")
+        check("inbox page shows incoming text + sender",
+              phone_inbox in body and "sofá" in body, body[:500])
 
         print("== flow A: sofa retratil 3 lugares, happy path ==")
         phone = "5581999990001"
@@ -330,6 +365,23 @@ def main():
         check("duplicate POST adds no booking",
               len(bookings(18099)) == n_book_before,
               f"{len(bookings(18099))} != {n_book_before}")
+
+        print("== http: inbox shows bookings ==")
+        # Render check only (not a flow test): write one booking
+        # directly and confirm the page displays it.
+        with open(os.path.join(TMP, "bookings-18099.jsonl"), "a",
+                  encoding="utf-8") as f:
+            f.write(json.dumps({
+                "customer_phone": "5581999990008",
+                "service_label": "sofá retrátil de 3 lugares",
+                "price": 200, "date": "2026-12-20", "hour": 10,
+                "address": "Rua Inbox, 99, Recife",
+                "status": "CONFIRMED"}, ensure_ascii=False) + "\n")
+        status, body = http_get(18099, "/inbox?key=test-inbox-key-123")
+        check("inbox page shows booking (service, price, date, address)",
+              all(s in body for s in ("sofá retrátil de 3 lugares", "R$ 200",
+                                      "2026-12-20", "Rua Inbox, 99",
+                                      "5581999990008")), body[:800])
     finally:
         stop_server(proc1)
 
