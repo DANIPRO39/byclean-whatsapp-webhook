@@ -211,6 +211,17 @@ def main():
     try:
         status, body = http_get(18099, "/health")
         check("health ok", status == 200 and body == "ok")
+        status, body = http_get(18099, "/privacy")
+        check("privacy page returns 200", status == 200)
+        check("privacy page names the business",
+              "By Clean" in body and "@bycleanoficial" in body, body[:200])
+        check("privacy page has WhatsApp number + contact email",
+              "(81) 98117-2759" in body and "daniforte1385@gmail.com" in body,
+              body[:200])
+        check("privacy page states data use + deletion",
+              "agendar" in body and "exclusão" in body, body[:200])
+        check("privacy page has last-updated date",
+              "05/12/2026" in body, body[:200])
         status, body = http_get(
             18099, "/webhook?hub.mode=subscribe&hub.verify_token=test-verify-123"
                     "&hub.challenge=CHALLENGE-42")

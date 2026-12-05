@@ -134,6 +134,20 @@ mensagem recebe a resposta automática de fora de horário do fluxo.
    "não verificado"; pode ser exigida para uso em larga escala.
 6. **Preço do colchão solteiro** — ainda sem resposta de Daniel.
 
+## Privacidade
+
+- **Política de Privacidade pública:** `GET /privacy` —
+  `https://byclean-whatsapp-webhook.onrender.com/privacy`. A Meta
+  exige essa URL para publicar o app Byclean. A página (pt-BR) diz
+  quais dados são coletados pelo WhatsApp (nome/telefone, endereço,
+  serviço/dia/horário), que são usados só para agendar e realizar o
+  serviço e responder o cliente, que não são vendidos nem
+  compartilhados com terceiros exceto Meta/WhatsApp para a entrega
+  das mensagens, e que o cliente pode pedir a exclusão pelo WhatsApp
+  (81) 98117-2759 ou pelo e-mail daniforte1385@gmail.com.
+  Atualizada em 05/12/2026. Nenhum endereço, CNPJ ou registro de
+  empresa foi inventado — só os canais de contato reais.
+
 ## Log de entrega — o que procurar nos logs do Render (2026-12-05)
 
 Depois do mistério do teste real (a Meta disse "enviado com sucesso"
@@ -170,8 +184,19 @@ apenas destinatário + tamanho.
 
 ```
 $ python3 test_server.py
-55 passed, 0 failed — ALL TESTS PASSED
+60 checks no total (55 anteriores + 5 novos da página /privacy)
 ```
+
+Nota: a suíte depende do horário — os testes de fluxo só passam
+dentro do horário de atendimento (08:00–18:00), porque fora dele o
+servidor responde a mensagem automática de fora de horário. Em
+05/12/2026 às ~19h, rodando com o relógio do servidor deslocado
+para dentro do horário, foram 59/60; a única falha foi o teste do
+slot ocupado 07/12 16h, que depende do fuso (o treino BM é
+16:00–17:00 em America/Recife e o deslocamento mudou a janela da
+consulta — confirmado via freebusy direto que o slot está ocupado
+em America/Recife). Os 5 testes novos da página `/privacy`
+passaram nos dois modos.
 
 Cobertura: verificação do webhook (sucesso e token errado → 403);
 fluxo completo do sofá retrátil 3 lugares (R$ 200) até a confirmação e

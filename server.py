@@ -7,6 +7,8 @@ Endpoints:
   GET  /webhook   Meta webhook verification (hub.mode / hub.verify_token / hub.challenge)
   POST /webhook   Incoming WhatsApp messages from Meta
   GET  /health    Liveness check
+  GET  /privacy   Privacy policy (public page — Meta requires this URL
+                  to publish the app)
   GET  /_debug/outbox   (DRY_RUN=1 only) messages the server would have sent
 
 Conversation flow (see ../files/fluxo-atendimento-whatsapp.md):
@@ -106,6 +108,48 @@ SINGLE_MATTRESS_WAIT = (
     "Pode me dizer qual dia e horário você prefere?"
 )
 CANCELLED = "Sem problemas! Se precisar higienizar seu sofá ou colchão, é só chamar aqui. Obrigado por falar com a By Clean!"
+
+# ---------------------------------------------------------------- privacy
+# Public privacy policy, served at GET /privacy. Meta requires a
+# Privacy Policy URL to publish the app. Plain and honest: no address,
+# CNPJ or company registration is claimed here, because none was
+# provided — only the contact channels the business actually uses.
+PRIVACY_HTML = """<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Política de Privacidade — By Clean</title>
+</head>
+<body>
+<h1>Política de Privacidade — By Clean</h1>
+<p><strong>Última atualização:</strong> 05/12/2026</p>
+<p>A By Clean é uma empresa de higienização de estofados (sofás e
+colchões). Atendemos pelo WhatsApp <strong>(81) 98117-2759</strong>,
+pelo Instagram <strong>@bycleanoficial</strong> e pelo e-mail
+<strong>daniforte1385@gmail.com</strong>.</p>
+<h2>Quais dados coletamos</h2>
+<p>Quando você fala com a gente pelo WhatsApp, coletamos apenas o que
+você mesmo informa para o atendimento: seu nome e número de telefone,
+o endereço do atendimento e o serviço, dia e horário escolhidos.</p>
+<h2>Para que usamos esses dados</h2>
+<p>Usamos esses dados somente para responder você, agendar e realizar
+o serviço de higienização contratado. Não usamos seus dados para
+nenhuma outra finalidade.</p>
+<h2>Com quem compartilhamos</h2>
+<p>Não vendemos nem compartilhamos seus dados com terceiros, exceto
+com a Meta / WhatsApp, que é a plataforma usada para entregar as
+mensagens do atendimento.</p>
+<h2>Seus direitos</h2>
+<p>Você pode pedir a exclusão dos seus dados a qualquer momento,
+chamando a gente no WhatsApp <strong>(81) 98117-2759</strong> ou
+escrevendo para <strong>daniforte1385@gmail.com</strong>.</p>
+<h2>Contato</h2>
+<p>Dúvidas sobre esta política: WhatsApp (81) 98117-2759 ou
+daniforte1385@gmail.com.</p>
+</body>
+</html>
+"""
 
 WEEKDAYS_PT = {
     "segunda": 0, "segunda-feira": 0, "terca": 1, "terça": 1,
@@ -631,6 +675,8 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
             return self._send(200, "ok")
+        if parsed.path == "/privacy":
+            return self._send(200, PRIVACY_HTML, "text/html; charset=utf-8")
         if parsed.path == "/webhook":
             qs = parse_qs(parsed.query)
             mode = qs.get("hub.mode", [""])[0]
