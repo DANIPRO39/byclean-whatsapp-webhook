@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""Tests for the Byclean WhatsApp backend (server.py).
+
+Runs the server as a subprocess with DRY_RUN=1 (no Graph API calls, no
+calendar events created) and drives it with simulated Meta webhook
+payloads, exactly as Meta would POST them. Two instances are used:
+  - port 18099, CALENDAR_ENABLED=0 (deterministic flow tests)
+  - port 18100, CALENDAR_ENABLED=1 (real freebusy check against Daniel's
+    Google Calendar — uses the known busy slot Mon 2026-12-07 16:00,
+    the BM training, and a free slot for contrast)
+
+Usage:  python3 test_server.py
+Exit code 0 = all tests passed.
+"""
+import http.client
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SERVER = os.path.join(HERE, "server.py")
+TZ = ZoneInfo("America/Recife")
+TMP = "/tmp/byclean-backend-test"
+os.makedirs(TMP, exist_ok=True)
+
+PASSED, FAILED = [], []
+
+
+def check(name, cond, detail=""):
+    (PASSED if cond else FAILED).append(name)
+    print(f"  {'PASS' if cond else 'FAIL'}  {name}" + (f" — {detail}" if detail and not cond else ""))
+
+
+def start_server(port, calendar_enabled):
+    env = dict(os.environ)
+    env.update({
+        "PORT": str(port),
+        "VERIFY_TOKEN": "test-verify-123",
+        "WHATSAPP_TOKEN": "",
+        "PHONE_NUMBER_ID": "1549699304885003",
+        "WABA_ID": "1759861429480256",
+        "DRY_RUN": "1",
+        "CALENDAR_ENABLED": calendar_enabled,
+        "STATE_FILE": os.path.join(TMP, f"state-{port}.json"),
+        "BOOKINGS_FILE": os.path.join(TMP, f"bookings-{port}.jsonl"),
+        "OUTBOX_FILE": os.path.join(TMP, f"outbox-{port}.jsonl"),
+        "SEEN_FILE": os.path.join(TMP, f"seen-{port}.json"),
+    })
+    for f in (env["STATE_FILE"], env["BOOKINGS_FILE"], env["OUTBOX_FILE"],
+              env["SEEN_FILE"]):
+        if os.path.exists(f):
+            os.remove(f)
+    proc = subprocess.Popen([sys.executable, SERVER], env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        try:
+            if http_get(port, "/health")[0] == 200:
+                return proc
+        except OSError:
+            time.sleep(0.2)
+    raise RuntimeError(f"server on port {port} did not start:\n{proc.stdout.read()}")
+
+
+def http_get(port, path):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request("GET", path)
+    resp = conn.getresponse()
+    return resp.status, resp.read().decode()
+
+
+def http_post(port, path, payload):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    body = json.dumps(payload)
+    conn.request("POST", path, body=body,
+                 headers={"Content-Type": "application/json"})
+    resp = conn.getresponse()
+    return resp.status, resp.read().decode()
+
+
+def outbox(port):
+    status, body = http_get(port, "/_debug/outbox")
+    assert status == 200, f"outbox endpoint returned {status}"
+    return json.loads(body)
+
+
+def post_payload(port, payload, conn=None):
+    """POST one payload; returns (status, body, conn). Reuses conn when given,
+    like a proxy / requests Session does — this is what caught the dropped
+    responses behind Render's proxy (HTTP/1.0, no Connection header)."""
+    own = conn is None
+    conn = conn or http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request("POST", "/webhook", body=json.dumps(payload),
+                 headers={"Content-Type": "application/json"})
+    resp = conn.getresponse()
+    body = resp.read().decode()
+    if own:
+        conn.close()
+    return resp.status, body, conn
+
+
+def make_payload(phone, text, msg_id, name="Cliente Teste"):
+    return {"object": "whatsapp_business_account", "entry": [{
+        "id": "1759861429480256",
+        "changes": [{"value": {
+            "messaging_product": "whatsapp",
+            "metadata": {"display_phone_number": "15556400478",
+                         "phone_number_id": "1549699304885003"},
+            "contacts": [{"profile": {"name": name}, "wa_id": phone}],
+            "messages": [{"from": phone, "id": msg_id,
+                          "timestamp": "1790000000", "type": "text",
+                          "text": {"body": text}}],
+        }, "field": "messages"}]}]}
+
+
+_MSG_COUNTER = [0]
+
+
+def send_msg(port, phone, text, name="Cliente Teste"):
+    # Unique message id per call, like real Meta wamid ids. (The old
+    # scheme, wamid.{phone}.{len(text)}, collided for repeated texts
+    # from the same phone — e.g. "sofá" before and after a cancel —
+    # and the dedupe then wrongly skipped the second one.)
+    _MSG_COUNTER[0] += 1
+    payload = make_payload(phone, text, f"wamid.test.{_MSG_COUNTER[0]}", name)
+    status, _ = http_post(port, "/webhook", payload)
+    assert status == 200, f"webhook POST returned {status}"
+    time.sleep(0.05)
+    return outbox(port)[-1]["text"]
+
+
+def bookings(port):
+    path = os.path.join(TMP, f"bookings-{port}.jsonl")
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(l) for l in f if l.strip()]
+
+
+def main():
+    sys.path.insert(0, HERE)
+    import server  # noqa: E402  (unit-test the pure functions directly)
+
+    print("== unit: parsing ==")
+    today = date(2026, 12, 5)  # a Saturday
+    check("parse hoje", server.parse_date("hoje", today) == today)
+    check("parse amanha", server.parse_date("amanhã", today) == date(2026, 12, 6))
+    check("parse 20/12", server.parse_date("20/12", today) == date(2026, 12, 20))
+    check("parse segunda (next)", server.parse_date("segunda", today) == date(2026, 12, 7))
+    check("parse invalid date", server.parse_date("32/13", today) is None)
+    check("parse hour 10h", server.parse_hour("às 10h") == 10)
+    check("parse hour 14:00", server.parse_hour("14:00") == 14)
+    check("parse hour 7 rejected", server.parse_hour("7h") is None)
+    check("parse hour 18 rejected", server.parse_hour("18h") is None)
+    check("parse hour with minutes rejected", server.parse_hour("10:30") is None)
+    check("price sofa normal 2", server.PRICES[("sofa", "normal", 2)] == 150)
+    check("price sofa retratil 3", server.PRICES[("sofa", "retratil", 3)] == 200)
+    check("price colchao casal", server.PRICES[("colchao", "casal", None)] == 180)
+    check("no price for colchao solteiro",
+          ("colchao", "solteiro", None) not in server.PRICES)
+    check("out of hours 03:00",
+          server.is_out_of_hours(datetime(2026, 12, 5, 3, 0, tzinfo=TZ)) is True)
+    check("in hours 10:00",
+          server.is_out_of_hours(datetime(2026, 12, 5, 10, 0, tzinfo=TZ)) is False)
+    check("out of hours 19:00",
+          server.is_out_of_hours(datetime(2026, 12, 5, 19, 0, tzinfo=TZ)) is True)
+
+    print("== http: verification + health ==")
+    proc1 = start_server(18099, "0")
+    try:
+        status, body = http_get(18099, "/health")
+        check("health ok", status == 200 and body == "ok")
+        status, body = http_get(
+            18099, "/webhook?hub.mode=subscribe&hub.verify_token=test-verify-123"
+                    "&hub.challenge=CHALLENGE-42")
+        check("verify success returns challenge", status == 200 and body == "CHALLENGE-42")
+        status, _ = http_get(
+            18099, "/webhook?hub.mode=subscribe&hub.verify_token=wrong"
+                    "&hub.challenge=x")
+        check("verify wrong token -> 403", status == 403)
+        status, _ = http_post(18099, "/webhook",
+                              {"entry": [{"changes": [{"value": {"messages": []},
+                                                      "field": "messages"}]}]})
+        check("status-only payload -> 200, no reply", status == 200 and outbox(18099) == [])
+
+        print("== flow A: sofa retratil 3 lugares, happy path ==")
+        phone = "5581999990001"
+        r = send_msg(18099, phone, "Olá, boa tarde")
+        check("greeting asks sofa or colchao", "sofá ou colchão" in r, r)
+        r = send_msg(18099, phone, "sofá")
+        check("asks sofa type", "retrátil" in r and "2 ou 3" in r, r)
+        r = send_msg(18099, phone, "retrátil, 3 lugares")
+        check("price R$ 200 quoted", "R$ 200" in r, r)
+        check("asks day/time after price", "8h às 18h" in r, r)
+        tomorrow = (datetime.now(TZ).date() + timedelta(days=1)).strftime("%d/%m")
+        r = send_msg(18099, phone, f"amanhã às 10h")
+        check("slot accepted, asks address", "endereço" in r, r)
+        r = send_msg(18099, phone, "Rua das Flores, 123, Boa Viagem, Recife")
+        check("confirmation prompt has service/date/time/address/price",
+              all(s in r for s in ("retrátil", "3 lugares", tomorrow, "10:00",
+                                   "Rua das Flores", "R$ 200")), r)
+        r = send_msg(18099, phone, "sim")
+        check("final confirmation message",
+              all(s in r for s in ("Confirmado!", "10:00", "R$ 200",
+                                   "By Clean")), r)
+        b = bookings(18099)
+        check("booking recorded CONFIRMED, price 200",
+              len(b) == 1 and b[0]["status"] == "CONFIRMED"
+              and b[0]["price"] == 200 and b[0]["hour"] == 10
+              and b[0]["customer_phone"] == phone, json.dumps(b))
+
+        print("== flow B: colchao solteiro — price must NOT be invented ==")
+        phone = "5581999990002"
+        send_msg(18099, phone, "colchão")
+        r = send_msg(18099, phone, "solteiro")
+        check("single mattress: price to confirm, no R$ invented",
+              "a confirmar" in r and "R$" not in r, r)
+        send_msg(18099, phone, "amanhã às 11h")
+        send_msg(18099, phone, "Av. Agamenon Magalhães, 500, Recife")
+        r = send_msg(18099, phone, "sim")
+        check("single mattress final msg says price to confirm",
+              "preço a confirmar" in r, r)
+        b = [x for x in bookings(18099) if x["customer_phone"] == phone]
+        check("single mattress booking is PENDING_PRICE, price null",
+              len(b) == 1 and b[0]["status"] == "PENDING_PRICE"
+              and b[0]["price"] is None, json.dumps(b))
+
+        print("== flow C: prices for other services ==")
+        phone = "5581999990003"
+        send_msg(18099, phone, "sofá")
+        r = send_msg(18099, phone, "normal 2 lugares")
+        check("sofa normal 2 -> R$ 150", "R$ 150" in r, r)
+        phone = "5581999990004"
+        send_msg(18099, phone, "colchão")
+        r = send_msg(18099, phone, "casal")
+        check("colchao casal -> R$ 180", "R$ 180" in r, r)
+
+        print("== flow D: cancel ==")
+        phone = "5581999990005"
+        send_msg(18099, phone, "sofá")
+        r = send_msg(18099, phone, "cancelar")
+        check("cancel resets conversation", "Sem problemas" in r, r)
+        r = send_msg(18099, phone, "sofá")
+        check("after cancel, flow restarts", "retrátil" in r, r)
+
+        print("== http: 20 sequential POSTs on one reused connection ==")
+        # Regression test for the live fault (2026-12-05): 4 of 9 POSTs
+        # behind Render's proxy got no HTTP response. Every POST here
+        # must return 200 with a body, on a single reused connection.
+        phone = "5581999990010"
+        cycle = ["oi", "sofá", "normal 2", "amanhã às 12h",
+                 "Rua Rep, 1, Recife", "sim"]
+        conn = None
+        statuses = []
+        last_payload = None
+        for i in range(20):
+            txt = cycle[i % len(cycle)]
+            last_payload = make_payload(phone, txt, f"wamid.repeat.{i}")
+            status, body, conn = post_payload(18099, last_payload, conn)
+            statuses.append(status)
+        conn.close()
+        check("20 reused-connection POSTs all return 200",
+              all(s == 200 for s in statuses), str(statuses))
+        check("reused-connection flow produced replies",
+              len(outbox(18099)) >= 20, str(len(outbox(18099))))
+
+        print("== http: duplicate delivery (Meta retry) is idempotent ==")
+        # Resend the exact last payload (same id, sender, text): Meta
+        # does this when it gets no 200. Must still return 200, but
+        # must NOT produce a second reply or a second booking.
+        n_out_before = len(outbox(18099))
+        n_book_before = len(bookings(18099))
+        status, _, _ = post_payload(18099, last_payload)
+        check("duplicate POST still returns 200", status == 200)
+        check("duplicate POST adds no reply",
+              len(outbox(18099)) == n_out_before,
+              f"{len(outbox(18099))} != {n_out_before}")
+        check("duplicate POST adds no booking",
+              len(bookings(18099)) == n_book_before,
+              f"{len(bookings(18099))} != {n_book_before}")
+    finally:
+        proc1.terminate()
+
+    print("== http: real calendar freebusy check ==")
+    proc2 = start_server(18100, "1")
+    try:
+        phone = "5581999990006"
+        send_msg(18100, phone, "sofá")
+        send_msg(18100, phone, "normal 2 lugares")
+        # Mon 2026-12-07 16:00-18:00 is the BM training on Daniel's calendar.
+        r = send_msg(18100, phone, "07/12 às 16h")
+        check("busy slot 07/12 16h rejected (BM training on calendar)",
+              "ocupado" in r, r)
+        r = send_msg(18100, phone, "07/12 às 14h")
+        check("free slot 07/12 14h accepted", "endereço" in r, r)
+        send_msg(18100, phone, "Rua Teste, 10, Recife")
+        r = send_msg(18100, phone, "sim")
+        check("calendar-enabled booking confirmed (dry-run: no event created)",
+              "Confirmado!" in r, r)
+        b = [x for x in bookings(18100) if x["customer_phone"] == phone]
+        check("calendar booking recorded, no event id in dry-run",
+              len(b) == 1 and b[0]["calendar_event_id"] is None, json.dumps(b))
+    finally:
+        proc2.terminate()
+
+    print(f"\n{PASSED.__len__()} passed, {FAILED.__len__()} failed")
+    if FAILED:
+        print("FAILED:", ", ".join(FAILED))
+        sys.exit(1)
+    print("ALL TESTS PASSED")
+
+
+if __name__ == "__main__":
+    main()

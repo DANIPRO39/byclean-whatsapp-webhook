@@ -37,6 +37,7 @@ Env vars (see .env.example — never commit real tokens):
   PORT              default 8080 (Render sets PORT at runtime — do not hardcode)
   HOST              default 127.0.0.1; set HOST=0.0.0.0 on Render/hosted deploys
   STATE_FILE        default <this dir>/state.json
+  SEEN_FILE         default <this dir>/seen.json (message ids already processed)
   BOOKINGS_FILE     default <this dir>/bookings.jsonl
   OUTBOX_FILE       default <this dir>/outbox.jsonl
   CALENDAR_ENABLED  1 (default) or 0
@@ -73,6 +74,7 @@ DRY_RUN = os.environ.get("DRY_RUN", "0") == "1"
 STATE_FILE = os.environ.get("STATE_FILE", os.path.join(BASE_DIR, "state.json"))
 BOOKINGS_FILE = os.environ.get("BOOKINGS_FILE", os.path.join(BASE_DIR, "bookings.jsonl"))
 OUTBOX_FILE = os.environ.get("OUTBOX_FILE", os.path.join(BASE_DIR, "outbox.jsonl"))
+SEEN_FILE = os.environ.get("SEEN_FILE", os.path.join(BASE_DIR, "seen.json"))
 GWS_CLI = "/opt/hatch/bin/hatch_gws_cli"
 
 # ---------------------------------------------------------------- prices/flow
@@ -140,6 +142,52 @@ def save_state(state):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
     os.replace(tmp, STATE_FILE)
+
+
+# ------------------------------------------------------- idempotency (dedupe)
+# Meta retries a webhook POST when it gets no 200 back. A retry carries
+# the identical payload, so we dedupe on (message id, sender, text):
+# identical retries are skipped, while two different messages that
+# happen to share an id are still processed. The set is persisted so a
+# restart cannot re-process a message it already answered.
+_seen = None
+_SEEN_MAX = 2000
+
+
+def _load_seen():
+    global _seen
+    if _seen is not None:
+        return _seen
+    try:
+        with open(SEEN_FILE, encoding="utf-8") as f:
+            _seen = set(json.load(f))
+    except (FileNotFoundError, json.JSONDecodeError, ValueError):
+        _seen = set()
+    return _seen
+
+
+def _save_seen():
+    tmp = SEEN_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(sorted(_load_seen())[-_SEEN_MAX:], f, ensure_ascii=False)
+    os.replace(tmp, SEEN_FILE)
+
+
+def already_seen(msg_id, phone, text):
+    """True if this exact message was already processed. Call under _lock."""
+    if not msg_id:
+        return False
+    key = f"{msg_id}|{phone}|{text}"
+    seen = _load_seen()
+    if key in seen:
+        return True
+    seen.add(key)
+    if len(seen) > _SEEN_MAX:
+        # keep the most recent ids; order is insertion order of the set
+        # only approximately, so trim by rewriting the newest slice
+        _seen = set(list(seen)[-_SEEN_MAX:])
+    _save_seen()
+    return False
 
 
 def record_booking(booking):
@@ -463,7 +511,7 @@ def handle_message(phone, text, profile_name=None):
 
 
 def extract_messages(payload):
-    """Yield (from, text, profile_name) for text messages in a webhook POST."""
+    """Yield (message id, from, text, profile_name) for text messages."""
     for entry in payload.get("entry", []):
         for change in entry.get("changes", []):
             value = change.get("value", {})
@@ -473,23 +521,64 @@ def extract_messages(payload):
                 if msg.get("type") != "text":
                     continue
                 text = msg.get("text", {}).get("body", "")
-                yield msg.get("from"), text, contacts.get(msg.get("from"))
+                yield msg.get("id"), msg.get("from"), text, contacts.get(msg.get("from"))
 
 
 # ---------------------------------------------------------------- HTTP
 class Handler(BaseHTTPRequestHandler):
+    # HTTP/1.1 with an explicit "Connection: close" on every response.
+    # The previous default (HTTP/1.0, no Connection header) dropped
+    # responses intermittently behind Render's proxy: 4 of 9 live POSTs
+    # were processed (reply in the outbox) but the client got no HTTP
+    # response at all. With HTTP/1.1 + Content-Length + Connection:
+    # close the framing is unambiguous and the proxy never tries to
+    # reuse a half-closed connection, so the response always gets out.
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, fmt, *args):
         sys.stderr.write("[http] " + fmt % args + "\n")
 
     def _send(self, code, body, content_type="text/plain"):
         data = body.encode() if isinstance(body, str) else body
-        self.send_response(code)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError) as e:
+            # Client went away mid-response; nothing more we can do,
+            # but log it instead of letting the handler die silently.
+            print(f"[http] client disconnected while sending {code}: {e}",
+                  file=sys.stderr, flush=True)
+        finally:
+            self.close_connection = True
+
+    def _handle_safely(self, fn):
+        """Run a handler; a processing error must still produce a 500,
+        never a dropped connection (a dropped response makes Meta
+        retry the delivery, which is how duplicates happen)."""
+        try:
+            fn()
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            try:
+                self._send(500, "internal error")
+            except Exception:
+                self.close_connection = True
 
     def do_GET(self):
+        self._handle_safely(self._do_get)
+
+    def do_POST(self):
+        self._handle_safely(self._do_post)
+
+    def _do_get(self):
         from urllib.parse import urlparse, parse_qs
         parsed = urlparse(self.path)
         if parsed.path == "/health":
@@ -516,11 +605,14 @@ class Handler(BaseHTTPRequestHandler):
                               "application/json")
         return self._send(404, "not found")
 
-    def do_POST(self):
+    def _do_post(self):
         from urllib.parse import urlparse
         if urlparse(self.path).path != "/webhook":
             return self._send(404, "not found")
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._send(400, "invalid content-length")
         raw = self.rfile.read(length) if length else b""
         if APP_SECRET:
             sig = self.headers.get("X-Hub-Signature-256", "")
@@ -533,7 +625,15 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw or b"{}")
         except json.JSONDecodeError:
             return self._send(400, "invalid json")
-        for phone, text, name in extract_messages(payload):
+        for msg_id, phone, text, name in extract_messages(payload):
+            # Idempotency: a Meta retry is the identical payload. Skip
+            # re-processing it (no duplicate reply/booking) but still
+            # answer 200 below, so Meta stops retrying.
+            with _lock:
+                if already_seen(msg_id, phone, text):
+                    print(f"[webhook] duplicate delivery skipped: {msg_id}",
+                          flush=True)
+                    continue
             if is_out_of_hours() and phone not in load_state():
                 # First message outside business hours gets the spec's
                 # out-of-hours auto-reply; the message itself is not
@@ -557,6 +657,8 @@ def main():
         print("DRY_RUN=1 — no Graph API calls, no calendar events will be created.",
               file=sys.stderr)
     server = ThreadingHTTPServer((host, port), Handler)
+    server.daemon_threads = True
+    server.request_queue_size = 128
     print(f"Byclean WhatsApp backend listening on {host}:{port} "
           f"(CALENDAR_ENABLED={CALENDAR_ENABLED}, DRY_RUN={DRY_RUN})", flush=True)
     server.serve_forever()
