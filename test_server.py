@@ -36,7 +36,7 @@ def check(name, cond, detail=""):
     print(f"  {'PASS' if cond else 'FAIL'}  {name}" + (f" — {detail}" if detail and not cond else ""))
 
 
-def start_server(port, calendar_enabled):
+def start_server(port, calendar_enabled, log_path=None):
     env = dict(os.environ)
     env.update({
         "PORT": str(port),
@@ -55,8 +55,15 @@ def start_server(port, calendar_enabled):
               env["SEEN_FILE"]):
         if os.path.exists(f):
             os.remove(f)
+    if log_path:
+        if os.path.exists(log_path):
+            os.remove(log_path)
+        log_file = open(log_path, "w", encoding="utf-8")
+    else:
+        log_file = subprocess.PIPE
     proc = subprocess.Popen([sys.executable, SERVER], env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                            stdout=log_file, stderr=subprocess.STDOUT, text=True)
+    proc._log_file = log_file if log_path else None
     deadline = time.time() + 10
     while time.time() < deadline:
         try:
@@ -64,7 +71,19 @@ def start_server(port, calendar_enabled):
                 return proc
         except OSError:
             time.sleep(0.2)
-    raise RuntimeError(f"server on port {port} did not start:\n{proc.stdout.read()}")
+    raise RuntimeError(f"server on port {port} did not start"
+                       + (f" (see {log_path})" if log_path else
+                          f":\n{proc.stdout.read()}"))
+
+
+def stop_server(proc):
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    if getattr(proc, "_log_file", None):
+        proc._log_file.close()
 
 
 def http_get(port, path):
@@ -115,6 +134,23 @@ def make_payload(phone, text, msg_id, name="Cliente Teste"):
             "messages": [{"from": phone, "id": msg_id,
                           "timestamp": "1790000000", "type": "text",
                           "text": {"body": text}}],
+        }, "field": "messages"}]}]}
+
+
+def make_status_payload(wamid, recipient, status, error=None):
+    """Meta delivery-status update payload, as POSTed to /webhook."""
+    st = {"id": wamid, "recipient_id": recipient, "status": status,
+          "timestamp": "1790000001",
+          "conversation": {"id": "conv.1", "origin": {"type": "service"}}}
+    if error:
+        st["errors"] = [error]
+    return {"object": "whatsapp_business_account", "entry": [{
+        "id": "1759861429480256",
+        "changes": [{"value": {
+            "messaging_product": "whatsapp",
+            "metadata": {"display_phone_number": "15556400478",
+                         "phone_number_id": "1549699304885003"},
+            "statuses": [st],
         }, "field": "messages"}]}]}
 
 
@@ -284,7 +320,54 @@ def main():
               len(bookings(18099)) == n_book_before,
               f"{len(bookings(18099))} != {n_book_before}")
     finally:
-        proc1.terminate()
+        stop_server(proc1)
+
+    print("== http: status updates are logged, never replied to ==")
+    # Regression test for the 2026-12-05 live mystery: Meta's panel said
+    # the hello_world sends succeeded, nothing arrived, and the server
+    # logged nothing — status updates were ignored silently. Now every
+    # status update must be logged (wamid, recipient, status, error
+    # code) and still return 200 with no reply and no booking.
+    log_path = os.path.join(TMP, "server-18101.log")
+    proc3 = start_server(18101, "0", log_path=log_path)
+    try:
+        status, _ = http_post(
+            18101, "/webhook",
+            make_status_payload("wamid.status.sent.1", "5581981172759", "sent"))
+        check("status 'sent' -> 200", status == 200)
+        status, _ = http_post(
+            18101, "/webhook",
+            make_status_payload("wamid.status.failed.1", "5581981172759",
+                                "failed", {"code": 131026,
+                                           "title": "Message undeliverable"}))
+        check("status 'failed' -> 200", status == 200)
+        check("status updates produce no reply", outbox(18101) == [])
+        check("status updates produce no booking", bookings(18101) == [])
+        # A real text message, to check the arrival + dry-run send logs.
+        phone = "5581999990011"
+        send_msg(18101, phone, "sofá")
+        check("text message still answered in dry-run",
+              len(outbox(18101)) == 1)
+        time.sleep(0.2)
+        with open(log_path, encoding="utf-8") as f:
+            log_text = f.read()
+        check("status 'sent' logged with wamid + recipient",
+              "[webhook] status wamid=wamid.status.sent.1 to=5581981172759 "
+              "status=sent" in log_text, log_text[-500:])
+        check("status 'failed' logged with error code",
+              "[webhook] status wamid=wamid.status.failed.1 to=5581981172759 "
+              "status=failed error=131026 Message undeliverable" in log_text,
+              log_text[-500:])
+        check("inbound message logged with id + sender",
+              "[webhook] message id=wamid.test." in log_text
+              and "from=5581999990011" in log_text, log_text[-500:])
+        check("dry-run send logged with recipient",
+              "[dry-run] send to=5581999990011" in log_text, log_text[-500:])
+        check("no customer message body in server log",
+              "sofá" not in log_text and "Rua das Flores" not in log_text,
+              log_text[-500:])
+    finally:
+        stop_server(proc3)
 
     print("== http: real calendar freebusy check ==")
     proc2 = start_server(18100, "1")
@@ -306,7 +389,7 @@ def main():
         check("calendar booking recorded, no event id in dry-run",
               len(b) == 1 and b[0]["calendar_event_id"] is None, json.dumps(b))
     finally:
-        proc2.terminate()
+        stop_server(proc2)
 
     print(f"\n{PASSED.__len__()} passed, {FAILED.__len__()} failed")
     if FAILED:

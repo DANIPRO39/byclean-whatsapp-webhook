@@ -125,6 +125,13 @@ def money(value):
     return f"R$ {value}"
 
 
+def _log(msg):
+    """One timestamped log line to stdout (Render captures stdout, so
+    this is what you grep in the Render dashboard after a real send).
+    Never pass message bodies or tokens here."""
+    print(f"{datetime.now(TZ).isoformat()} {msg}", flush=True)
+
+
 # ---------------------------------------------------------------- state store
 _lock = threading.RLock()
 
@@ -267,7 +274,9 @@ def send_whatsapp(to, text):
     """Send a text via the Cloud API, or record it in the outbox in dry-run."""
     if DRY_RUN or not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
         record_outbox(to, text)
-        print(f"[dry-run] -> {to}: {text[:120]}", flush=True)
+        # Log only the recipient — never the text: confirmation replies
+        # echo back the customer's address, which must not land in logs.
+        _log(f"[dry-run] send to={to} chars={len(text)} (recorded in outbox)")
         return {"dry_run": True}
     url = f"https://graph.facebook.com/{GRAPH_VERSION}/{PHONE_NUMBER_ID}/messages"
     payload = json.dumps({
@@ -283,13 +292,25 @@ def send_whatsapp(to, text):
     })
     try:
         with urlrequest.urlopen(req, timeout=20) as resp:
-            return json.loads(resp.read())
+            data = json.loads(resp.read())
+            msgs = data.get("messages") or []
+            wamid = msgs[0].get("id") if msgs else None
+            _log(f"[send] ok to={to} wamid={wamid} http={resp.status}")
+            return data
     except HTTPError as e:
         body = e.read().decode(errors="replace")[:500]
+        err = {}
+        try:
+            err = json.loads(body).get("error", {}) or {}
+        except json.JSONDecodeError:
+            pass
+        _log(f"[send] error to={to} http={e.code} code={err.get('code')} "
+             f"message={str(err.get('message', ''))[:200]}")
         print(f"[send] Graph API error {e.code}: {body}", file=sys.stderr, flush=True)
         record_outbox(to, text)  # keep a record of what should have gone out
         return {"error": e.code, "body": body}
     except URLError as e:
+        _log(f"[send] error to={to} network={e}")
         print(f"[send] network error: {e}", file=sys.stderr, flush=True)
         record_outbox(to, text)
         return {"error": str(e)}
@@ -524,6 +545,33 @@ def extract_messages(payload):
                 yield msg.get("id"), msg.get("from"), text, contacts.get(msg.get("from"))
 
 
+def extract_statuses(payload):
+    """Yield (wamid, recipient, status, timestamp, error_code, error_title)
+    for Meta delivery-status updates (sent/delivered/read/failed).
+    These arrive on the same /webhook endpoint as messages."""
+    for entry in payload.get("entry", []):
+        for change in entry.get("changes", []):
+            value = change.get("value", {})
+            for st in value.get("statuses", []):
+                errors = st.get("errors") or []
+                err = errors[0] if errors else {}
+                yield (st.get("id"), st.get("recipient_id"), st.get("status"),
+                       st.get("timestamp"), err.get("code"), err.get("title"))
+
+
+def log_statuses(payload):
+    """Log every delivery-status update (stdout = Render logs).
+    Returns the number of statuses logged. Never logs message bodies."""
+    count = 0
+    for wamid, recipient, status, _ts, err_code, err_title in extract_statuses(payload):
+        line = f"[webhook] status wamid={wamid} to={recipient} status={status}"
+        if err_code is not None:
+            line += f" error={err_code} {err_title or ''}".rstrip()
+        _log(line)
+        count += 1
+    return count
+
+
 # ---------------------------------------------------------------- HTTP
 class Handler(BaseHTTPRequestHandler):
     # HTTP/1.1 with an explicit "Connection: close" on every response.
@@ -625,7 +673,14 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw or b"{}")
         except json.JSONDecodeError:
             return self._send(400, "invalid json")
+        # Delivery-status updates (sent/delivered/read/failed) arrive on
+        # the same endpoint. Log them — this is the only way to prove,
+        # from Render logs, whether a message Meta accepted was actually
+        # delivered. Statuses never produce a reply or a booking.
+        log_statuses(payload)
         for msg_id, phone, text, name in extract_messages(payload):
+            # Log arrival with id + sender only — never the message body.
+            _log(f"[webhook] message id={msg_id} from={phone}")
             # Idempotency: a Meta retry is the identical payload. Skip
             # re-processing it (no duplicate reply/booking) but still
             # answer 200 below, so Meta stops retrying.
