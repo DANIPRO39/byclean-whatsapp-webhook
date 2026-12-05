@@ -1,0 +1,46 @@
+# Render Blueprint — Byclean WhatsApp webhook
+# Put this file in the repo root. If the repo root is the backend/ folder
+# itself, this file is already in the right place. If the repo root is the
+# goal workspace, set the service's Root Directory to
+# "goals/atendimento-automatico-whatsapp-byclean/backend" in the dashboard
+# (or copy backend/ to its own repo) — render.yaml must sit at the root
+# of the code Render deploys.
+services:
+  - type: web
+    name: byclean-whatsapp-webhook
+    runtime: python
+    plan: free
+    region: oregon
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 server.py
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.0
+      - key: HOST
+        value: 0.0.0.0
+      # PORT is set automatically by Render at runtime — do not set it here.
+      - key: CALENDAR_ENABLED
+        value: "0"
+      # The Google Calendar check uses a CLI that only exists on the Muse
+      # VM (/opt/hatch/bin/hatch_gws_cli), so it cannot run on Render.
+      # With CALENDAR_ENABLED=0 the server only records bookings in
+      # bookings.jsonl; Daniel / Muse must confirm the slot in the
+      # calendar separately until a calendar API integration is added.
+      - key: DRY_RUN
+        value: "1"
+      # Keep DRY_RUN=1 while testing with the test number. Set it to 0
+      # in the dashboard only after WHATSAPP_TOKEN is set and the
+      # webhook is verified — then the server sends real replies.
+      - key: TZ
+        value: America/Recife
+      # Secrets — set these in the Render dashboard (Environment tab),
+      # NEVER in this file:
+      - key: VERIFY_TOKEN
+        sync: false
+      - key: WHATSAPP_TOKEN
+        sync: false
+      - key: PHONE_NUMBER_ID
+        value: "1549699304885003"
+      - key: WABA_ID
+        value: "1759861429480256"

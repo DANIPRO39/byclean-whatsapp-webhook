@@ -1,0 +1,3 @@
+# Pure Python 3 standard library — no external dependencies.
+# This file exists so Render's build step (`pip install -r requirements.txt`)
+# has something to install.
