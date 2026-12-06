@@ -13,7 +13,7 @@ By Clean. Python 3 puro, sem dependências externas.
   diz que ele já está numa conta do WhatsApp Business em outro portfólio.
   **Não registrar nem excluir nada antes de Daniel fazer backup das
   conversas e confirmar a exclusão da conta no app do celular.**
-- ✅ Backend pronto e testado localmente (95 testes, todos passando,
+- ✅ Backend pronto e testado localmente (100 testes, todos passando,
   2026-12-06).
 - ✅ Webhook inscrito na Meta (2026-12-05 16:53) e token permanente
   configurado no Render; `DRY_RUN=1` ainda ligado.
@@ -103,8 +103,8 @@ serviço (sofá 1 hora, colchão 40 minutos, cadeiras/poltronas
 
 ## Preços e regras (do fluxo aprovado)
 
-- Sofá fixo 2 lugares R$ 150 · 3 lugares R$ 200
-- Sofá reclinável 2 lugares R$ 160 · 3 lugares R$ 200
+- Sofá fixo 2 lugares R$ 150 · 3 lugares R$ 200 · 5 lugares R$ 250
+- Sofá reclinável 2 lugares R$ 160 · 3 lugares R$ 200 · 5 lugares R$ 250
 - Colchão casal R$ 180
 - Colchão solteiro R$ 100 (confirmado por Daniel em 2026-12-06)
 - Cadeiras de mesa R$ 20 cada (confirmado por Daniel em 2026-12-06)
@@ -225,7 +225,7 @@ apenas destinatário + tamanho.
 
 ```
 $ python3 test_server.py
-95 passed, 0 failed (rodada duas vezes)
+100 passed, 0 failed (rodada duas vezes)
 ```
 
 Cobertura atual: verificação do webhook; fluxo do sofá reclinável

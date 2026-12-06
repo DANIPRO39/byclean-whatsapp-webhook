@@ -433,6 +433,33 @@ def main():
         check("fixo 2 lugares quoted R$ 150 with duration + drying",
               "R$ 150" in r and "1 hora" in r and "3 a 4 horas" in r, r)
 
+        print("== flow F2: sofa 5 lugares R$ 250 (Daniel, 2026-12-06) ==")
+        phone = "5581999990018"
+        r = send_msg(18099, phone, "sofá")
+        check("sofa question offers 2, 3 or 5 seats",
+              "2, 3 ou 5" in r, r)
+        r = send_msg(18099, phone, "reclinável, 5 lugares")
+        check("reclinável 5 lugares quoted R$ 250, 1h + drying",
+              "R$ 250" in r and "5 lugares" in r and "1 hora" in r
+              and "3 a 4 horas" in r, r)
+        send_msg(18099, phone, f"{next_service_day().strftime('%d/%m')} às 15h")
+        send_msg(18099, phone, "Rua Cinco, 5, Recife")
+        r = send_msg(18099, phone, "sim")
+        check("5-seat sofa booking confirmed",
+              "Confirmado!" in r and "sofá reclinável de 5 lugares" in r
+              and "R$ 250" in r, r)
+        b = [x for x in bookings(18099) if x["customer_phone"] == phone]
+        check("5-seat sofa booking CONFIRMED, price 250, duration 60",
+              len(b) == 1 and b[0]["status"] == "CONFIRMED"
+              and b[0]["price"] == 250 and b[0].get("duration_minutes") == 60,
+              json.dumps(b))
+        phone = "5581999990019"
+        r = send_msg(18099, phone, "sofá")
+        r = send_msg(18099, phone, "fixo 5 lugares")
+        check("fixo 5 lugares also quoted R$ 250, 1h + drying",
+              "R$ 250" in r and "5 lugares" in r and "1 hora" in r
+              and "3 a 4 horas" in r, r)
+
         print("== flow G: chairs (R$ 20 each) and armchairs ==")
         phone = "5581999990016"
         r = send_msg(18099, phone, "cadeira")

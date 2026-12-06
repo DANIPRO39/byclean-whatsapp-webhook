@@ -22,10 +22,10 @@ Conversation flow (see ../files/fluxo-atendimento-whatsapp.md):
   Service durations (Daniel, 2026-12-06): sofa 1 hour, mattress
   40 minutes, chairs/armchairs 60 minutes. Drying time is always
   3-4 hours and must be stated whenever a price/quote is sent.
-  Prices (BRL): sofa 2 seats R$150, sofa 3 seats R$200,
-  reclining sofa 2 seats R$160, reclining sofa 3 seats R$200,
-  double mattress R$180, single mattress R$100, dining chairs
-  R$20 each. Armchairs (poltronas) price UNKNOWN — never invented;
+  Prices (BRL): sofa 2 seats R$150, sofa 3 seats R$200, sofa 5 seats
+  R$250 (fixed or reclining), reclining sofa 2 seats R$160,
+  reclining sofa 3 seats R$200, double mattress R$180, single
+  mattress R$100, dining chairs R$20 each. Armchairs (poltronas) price UNKNOWN — never invented;
   the customer is told to wait for confirmation and the booking is
   recorded as PENDING_PRICE.
 
@@ -98,8 +98,10 @@ GWS_CLI = "/opt/hatch/bin/hatch_gws_cli"
 PRICES = {
     ("sofa", "fixo", 2): 150,
     ("sofa", "fixo", 3): 200,
+    ("sofa", "fixo", 5): 250,
     ("sofa", "reclinavel", 2): 160,
     ("sofa", "reclinavel", 3): 200,
+    ("sofa", "reclinavel", 5): 250,
     ("colchao", "casal", None): 180,
     ("colchao", "solteiro", None): 100,
     # Dining chairs are priced per unit (R$ 20 each), not in this table.
@@ -142,7 +144,7 @@ def duration_sentence(service):
 
 
 ASK_SOFA = ("Seu sofá é fixo ou reclinável? E de quantos lugares — "
-            "2 ou 3?")
+            "2, 3 ou 5?")
 ASK_MATTRESS = "É colchão de casal ou de solteiro?"
 ASK_CHAIRS_COUNT = "Quantas cadeiras de mesa são? Cada uma fica R$ 20."
 ASK_DAY_TIME = (
@@ -636,14 +638,14 @@ def handle_message(phone, text, profile_name=None):
                 conv["sofa_kind"] = "reclinavel"
             elif "fixo" in incoming:
                 conv["sofa_kind"] = "fixo"
-            m = re.search(r"\b([23])\b", incoming)
+            m = re.search(r"\b([235])\b", incoming)
             if m:
                 conv["seats"] = int(m.group(1))
             kind = conv.get("sofa_kind")
             seats = conv.get("seats")
             if kind is None or seats is None:
                 reply = ("Só pra confirmar: seu sofá é fixo ou reclinável, "
-                         "de 2 ou 3 lugares?")
+                         "de 2, 3 ou 5 lugares?")
             else:
                 conv.update(duration_minutes=60)
                 price = PRICES[("sofa", kind, seats)]
