@@ -79,8 +79,8 @@ cat bookings.jsonl
 
 O fluxo completo testado em `test_server.py`: saudação → sofá/colchão →
 tipo/tamanho → preço → dia/hora → endereço → confirmação ("sim") →
-agendamento registrado. Fora do horário (08:00–18:00) a primeira
-mensagem recebe a resposta automática de fora de horário do fluxo.
+agendamento registrado. O robô atende e agenda 24 horas por dia; o
+serviço é de segunda a sábado, 08:00–18:00 (domingo recusado).
 
 ## Variáveis de ambiente
 
@@ -105,10 +105,13 @@ mensagem recebe a resposta automática de fora de horário do fluxo.
 - **Colchão solteiro: preço NÃO informado — o servidor nunca inventa
   um valor.** O cliente recebe "preço a confirmar" e o agendamento fica
   com status `PENDING_PRICE` para Daniel confirmar.
-- Horário: todos os dias 08:00–18:00, 1 hora por serviço, slots de hora
-  em hora, último início 17:00. Slot ocupado no calendário → o servidor
-  pede outro horário. Se a checagem do calendário falhar, o agendamento
-  fica `PENDING_CALENDAR`.
+- Horário: atendimento automático **24 horas por dia** (o robô responde
+  e agenda a qualquer hora). Serviço de higienização: **segunda a sábado,
+  08:00–18:00**, 1 hora por serviço, slots de hora em hora, último início
+  17:00. **Domingo não há serviço** — o robô recusa domingo e oferece
+  outro dia. Slot ocupado no calendário → o servidor pede outro horário.
+  Se a checagem do calendário falhar, o agendamento fica
+  `PENDING_CALENDAR`.
 
 ## O que ainda falta para ir ao ar
 
@@ -217,12 +220,14 @@ errada, 200 com a chave certa, registro da mensagem recebida e da
 resposta, exibição da mensagem e do agendamento na página)
 ```
 
-Nota: a suíte depende do horário — os testes de fluxo só passam
-dentro do horário de atendimento (08:00–18:00), porque fora dele o
-servidor responde a mensagem automática de fora de horário. Em
-05/12/2026 às ~19h, rodando com o relógio do servidor deslocado
-para dentro do horário, foram 59/60; a única falha foi o teste do
-slot ocupado 07/12 16h, que depende do fuso (o treino BM é
+Nota (atualizada 2026-12-05): desde a mudança de horário, os testes de
+fluxo passam a qualquer hora — o robô atende 24/7 e não há mais a
+resposta automática de fora de horário que fazia os testes de fluxo
+falharem depois das 18h. O único teste que continua dependendo do
+relógio/calendário é o do slot ocupado 07/12 16h (treino BM no
+Google Calendar de Daniel): em 05/12/2026 às ~19h, rodando com o
+relógio do servidor deslocado para dentro do horário, foram 59/60; a
+única falha foi esse teste, que depende do fuso (o treino BM é
 16:00–17:00 em America/Recife e o deslocamento mudou a janela da
 consulta — confirmado via freebusy direto que o slot está ocupado
 em America/Recife). Os 5 testes novos da página `/privacy`

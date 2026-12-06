@@ -16,8 +16,9 @@ Endpoints:
 
 Conversation flow (see ../files/fluxo-atendimento-whatsapp.md):
   service -> size/type -> price -> day/time -> address -> confirmation
-  Hours: every day 08:00-18:00 America/Recife, 1 hour per service,
-  hourly slots, last start 17:00.
+  The bot answers and takes bookings 24/7. The cleaning service runs
+  Monday-Saturday 08:00-18:00 America/Recife, 1 hour per service,
+  hourly slots, last start 17:00. No service on Sunday.
   Prices (BRL): sofa 2 seats R$150, sofa 3 seats R$200,
   reclining sofa 2 seats R$160, reclining sofa 3 seats R$200,
   double mattress R$180. Single mattress price UNKNOWN — never invented;
@@ -99,17 +100,21 @@ PRICES = {
     # ("colchao", "solteiro", None): UNKNOWN — never invent a price.
 }
 
-GREETING = "Olá! Aqui é da By Clean 🧼 O que você precisa higienizar, sofá ou colchão?"
-OUT_OF_HOURS = (
-    "Olá! Aqui é da By Clean 🧼 Atendemos todos os dias, das 8h às 18h. "
-    "Deixe sua mensagem com o serviço que você precisa (sofá ou colchão) "
-    "e o dia preferido, que respondemos assim que voltarmos!"
-)
+GREETING = ("Olá! Aqui é da By Clean 🧼 O que você precisa higienizar, "
+            "sofá ou colchão? Atendemos de segunda a sábado, das 8h às 18h, "
+            "e você pode agendar por aqui a qualquer hora.")
+# No out-of-hours auto-reply anymore: the bot answers and takes bookings
+# 24/7 (Daniel, 2026-12-05). Only the service itself is limited to
+# Monday-Saturday 08:00-18:00 — Sundays are refused in the day/time step.
 ASK_SOFA = "É sofá normal ou retrátil? E de quantos lugares — 2 ou 3?"
 ASK_MATTRESS = "É colchão de casal ou de solteiro?"
 ASK_DAY_TIME = (
-    "Qual dia e horário você prefere? Atendemos todos os dias, das 8h às 18h, "
-    "e cada higienização leva 1 hora."
+    "Qual dia e horário você prefere? Atendemos de segunda a sábado, "
+    "das 8h às 18h, e cada higienização leva 1 hora."
+)
+SUNDAY_REFUSAL = (
+    "No domingo não atendemos — nosso serviço é de segunda a sábado, "
+    "das 8h às 18h. Pode escolher outro dia?"
 )
 ASK_ADDRESS = "Qual o endereço do atendimento?"
 SINGLE_MATTRESS_WAIT = (
@@ -534,9 +539,10 @@ def service_label(state):
     return state.get("service", "")
 
 
-def is_out_of_hours(now=None):
-    now = now or datetime.now(TZ)
-    return not (8 <= now.hour < 18)
+def is_service_day(day):
+    """True if the cleaning service runs on this date (Monday-Saturday).
+    Sunday (weekday 6) has no service."""
+    return day.weekday() < 6
 
 
 # ---------------------------------------------------------------- flow
@@ -597,10 +603,12 @@ def handle_message(phone, text, profile_name=None):
             if day is None or hour is None:
                 reply = (
                     "Pode me dizer o dia e o horário? Por exemplo: \"amanhã às 10h\" "
-                    "ou \"20/12 às 14h\". Atendemos todos os dias, das 8h às 17h."
+                    "ou \"20/12 às 14h\". Atendemos de segunda a sábado, das 8h às 17h."
                 )
             elif day < datetime.now(TZ).date():
                 reply = "Esse dia já passou — pode me dizer outro dia?"
+            elif not is_service_day(day):
+                reply = SUNDAY_REFUSAL
             else:
                 free = check_slot_free(day, hour)
                 if free is False:
@@ -856,12 +864,10 @@ class Handler(BaseHTTPRequestHandler):
             # Record the incoming message for the owner's inbox page.
             # (Bodies live only in inbox.jsonl, never in stdout logs.)
             record_inbox("in", phone, text, name)
-            if is_out_of_hours() and phone not in load_state():
-                # First message outside business hours gets the spec's
-                # out-of-hours auto-reply; the message itself is not
-                # consumed — the flow starts on the customer's next reply.
-                send_whatsapp(phone, OUT_OF_HOURS)
-                continue
+            # The bot answers and takes bookings 24/7 — there is no
+            # out-of-hours branch anymore (Daniel, 2026-12-05). Only
+            # the service days are limited (Mon-Sat), enforced in
+            # handle_message when the customer picks a day.
             reply = handle_message(phone, text, name)
             send_whatsapp(phone, reply)
         return self._send(200, "EVENT_RECEIVED")

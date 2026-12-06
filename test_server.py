@@ -180,6 +180,24 @@ def bookings(port):
         return [json.loads(l) for l in f if l.strip()]
 
 
+def next_service_day():
+    """Next date (from tomorrow) on which the service runs — Mon-Sat.
+    Flow tests must use this, not a bare 'amanhã', because tomorrow
+    may be a Sunday (no service)."""
+    d = datetime.now(TZ).date() + timedelta(days=1)
+    while d.weekday() == 6:
+        d += timedelta(days=1)
+    return d
+
+
+def upcoming_weekday(target):
+    """Next date with this weekday (0=Mon..6=Sun), today included."""
+    d = datetime.now(TZ).date()
+    while d.weekday() != target:
+        d += timedelta(days=1)
+    return d
+
+
 def inbox_entries(port):
     path = os.path.join(TMP, f"inbox-{port}.jsonl")
     if not os.path.exists(path):
@@ -209,12 +227,15 @@ def main():
     check("price colchao casal", server.PRICES[("colchao", "casal", None)] == 180)
     check("no price for colchao solteiro",
           ("colchao", "solteiro", None) not in server.PRICES)
-    check("out of hours 03:00",
-          server.is_out_of_hours(datetime(2026, 12, 5, 3, 0, tzinfo=TZ)) is True)
-    check("in hours 10:00",
-          server.is_out_of_hours(datetime(2026, 12, 5, 10, 0, tzinfo=TZ)) is False)
-    check("out of hours 19:00",
-          server.is_out_of_hours(datetime(2026, 12, 5, 19, 0, tzinfo=TZ)) is True)
+    # New hours (Daniel, 2026-12-05): bot answers 24/7; service runs
+    # Mon-Sat 08:00-18:00, no service on Sunday.
+    check("service day: Saturday", server.is_service_day(date(2026, 12, 5)))
+    check("service day: Monday", server.is_service_day(date(2026, 12, 7)))
+    check("no service: Sunday", not server.is_service_day(date(2026, 12, 6)))
+    check("greeting states Mon-Sat hours + booking anytime",
+          "segunda a sábado" in server.GREETING
+          and "8h às 18h" in server.GREETING
+          and "qualquer hora" in server.GREETING, server.GREETING)
 
     print("== http: verification + health ==")
     proc1 = start_server(18099, "0")
@@ -246,9 +267,9 @@ def main():
         check("status-only payload -> 200, no reply", status == 200 and outbox(18099) == [])
 
         print("== http: inbox is key-protected and records messages ==")
-        # Time-independent: whatever the reply is (greeting in hours,
-        # out-of-hours auto-reply after 18:00), the incoming text and
-        # the outgoing reply must both land in the inbox.
+        # Time-independent: the bot answers 24/7 now, so whatever the
+        # reply is, the incoming text and the outgoing reply must both
+        # land in the inbox.
         status, _ = http_get(18099, "/inbox")
         check("inbox without key -> 403", status == 403)
         status, _ = http_get(18099, "/inbox?key=wrong-key")
@@ -274,17 +295,20 @@ def main():
         phone = "5581999990001"
         r = send_msg(18099, phone, "Olá, boa tarde")
         check("greeting asks sofa or colchao", "sofá ou colchão" in r, r)
+        check("greeting states Mon-Sat hours",
+              "segunda a sábado" in r and "8h às 18h" in r, r)
         r = send_msg(18099, phone, "sofá")
         check("asks sofa type", "retrátil" in r and "2 ou 3" in r, r)
         r = send_msg(18099, phone, "retrátil, 3 lugares")
         check("price R$ 200 quoted", "R$ 200" in r, r)
         check("asks day/time after price", "8h às 18h" in r, r)
-        tomorrow = (datetime.now(TZ).date() + timedelta(days=1)).strftime("%d/%m")
-        r = send_msg(18099, phone, f"amanhã às 10h")
+        svc_day = next_service_day()
+        day_str = svc_day.strftime("%d/%m")
+        r = send_msg(18099, phone, f"{day_str} às 10h")
         check("slot accepted, asks address", "endereço" in r, r)
         r = send_msg(18099, phone, "Rua das Flores, 123, Boa Viagem, Recife")
         check("confirmation prompt has service/date/time/address/price",
-              all(s in r for s in ("retrátil", "3 lugares", tomorrow, "10:00",
+              all(s in r for s in ("retrátil", "3 lugares", day_str, "10:00",
                                    "Rua das Flores", "R$ 200")), r)
         r = send_msg(18099, phone, "sim")
         check("final confirmation message",
@@ -302,7 +326,7 @@ def main():
         r = send_msg(18099, phone, "solteiro")
         check("single mattress: price to confirm, no R$ invented",
               "a confirmar" in r and "R$" not in r, r)
-        send_msg(18099, phone, "amanhã às 11h")
+        send_msg(18099, phone, f"{next_service_day().strftime('%d/%m')} às 11h")
         send_msg(18099, phone, "Av. Agamenon Magalhães, 500, Recife")
         r = send_msg(18099, phone, "sim")
         check("single mattress final msg says price to confirm",
@@ -330,12 +354,49 @@ def main():
         r = send_msg(18099, phone, "sofá")
         check("after cancel, flow restarts", "retrátil" in r, r)
 
+        print("== flow E: new hours — Sunday refused, Saturday slots, night ==")
+        # Bot answers 24/7 (Daniel, 2026-12-05): no out-of-hours reply
+        # anymore; service runs Mon-Sat 08:00-18:00, last start 17:00.
+        sunday = upcoming_weekday(6).strftime("%d/%m")
+        saturday = upcoming_weekday(5).strftime("%d/%m")
+        monday = upcoming_weekday(0).strftime("%d/%m")
+        phone = "5581999990012"
+        r = send_msg(18099, phone, "oi")
+        check("night greeting is the flow greeting, not out-of-hours",
+              "sofá ou colchão" in r and "voltarmos" not in r, r)
+        send_msg(18099, phone, "sofá")
+        send_msg(18099, phone, "normal 2 lugares")
+        r = send_msg(18099, phone, f"{sunday} às 10h")
+        check("Sunday booking refused, Mon-Sat hours stated",
+              "domingo" in r and "segunda a sábado" in r
+              and "endereço" not in r, r)
+        check("Sunday refusal records no booking",
+              not any(x["customer_phone"] == phone for x in bookings(18099)),
+              json.dumps(bookings(18099)))
+        r = send_msg(18099, phone, f"{monday} às 10h")
+        check("Monday after Sunday refusal is accepted",
+              "endereço" in r, r)
+        phone = "5581999990013"
+        send_msg(18099, phone, "sofá")
+        send_msg(18099, phone, "normal 2 lugares")
+        r = send_msg(18099, phone, f"{saturday} às 17h")
+        check("Saturday 17:00 (last start) accepted",
+              "endereço" in r, r)
+        phone = "5581999990014"
+        send_msg(18099, phone, "sofá")
+        send_msg(18099, phone, "normal 2 lugares")
+        r = send_msg(18099, phone, f"{saturday} às 18h")
+        check("Saturday 18:00 refused, asks day/time again",
+              "Pode me dizer o dia e o horário?" in r
+              and "endereço" not in r, r)
+
         print("== http: 20 sequential POSTs on one reused connection ==")
         # Regression test for the live fault (2026-12-05): 4 of 9 POSTs
         # behind Render's proxy got no HTTP response. Every POST here
         # must return 200 with a body, on a single reused connection.
         phone = "5581999990010"
-        cycle = ["oi", "sofá", "normal 2", "amanhã às 12h",
+        svc = next_service_day().strftime("%d/%m")
+        cycle = ["oi", "sofá", "normal 2", f"{svc} às 12h",
                  "Rua Rep, 1, Recife", "sim"]
         conn = None
         statuses = []
