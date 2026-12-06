@@ -222,11 +222,30 @@ def main():
     check("parse hour 7 rejected", server.parse_hour("7h") is None)
     check("parse hour 18 rejected", server.parse_hour("18h") is None)
     check("parse hour with minutes rejected", server.parse_hour("10:30") is None)
-    check("price sofa normal 2", server.PRICES[("sofa", "normal", 2)] == 150)
-    check("price sofa retratil 3", server.PRICES[("sofa", "retratil", 3)] == 200)
+    check("price sofa fixo 2", server.PRICES[("sofa", "fixo", 2)] == 150)
+    check("price sofa reclinavel 2", server.PRICES[("sofa", "reclinavel", 2)] == 160)
+    check("price sofa reclinavel 3", server.PRICES[("sofa", "reclinavel", 3)] == 200)
     check("price colchao casal", server.PRICES[("colchao", "casal", None)] == 180)
-    check("no price for colchao solteiro",
-          ("colchao", "solteiro", None) not in server.PRICES)
+    check("price colchao solteiro R$ 100 (Daniel, 2026-12-06)",
+          server.PRICES[("colchao", "solteiro", None)] == 100)
+    check("chair price R$ 20 each", server.CHAIR_PRICE_EACH == 20)
+    # Durations (Daniel, 2026-12-06): sofa 1h, mattress 40 min,
+    # chairs/armchairs 60 min; drying always 3-4h, stated in every quote.
+    check("duration sofa 60 min", server.DURATIONS_MINUTES["sofa"] == 60)
+    check("duration colchao 40 min", server.DURATIONS_MINUTES["colchao"] == 40)
+    check("duration cadeira 60 min", server.DURATIONS_MINUTES["cadeira"] == 60)
+    check("duration sentence sofa: 1 hour + drying",
+          "1 hora" in server.duration_sentence("sofa")
+          and "3 a 4 horas" in server.duration_sentence("sofa"),
+          server.duration_sentence("sofa"))
+    check("duration sentence colchao: 40 minutes + drying",
+          "40 minutos" in server.duration_sentence("colchao")
+          and "3 a 4 horas" in server.duration_sentence("colchao"),
+          server.duration_sentence("colchao"))
+    check("duration sentence cadeira: 60 minutes + drying",
+          "60 minutos" in server.duration_sentence("cadeira")
+          and "3 a 4 horas" in server.duration_sentence("cadeira"),
+          server.duration_sentence("cadeira"))
     # New hours (Daniel, 2026-12-05): bot answers 24/7; service runs
     # Mon-Sat 08:00-18:00, no service on Sunday.
     check("service day: Saturday", server.is_service_day(date(2026, 12, 5)))
@@ -291,16 +310,19 @@ def main():
         check("inbox page shows incoming text + sender",
               phone_inbox in body and "sofá" in body, body[:500])
 
-        print("== flow A: sofa retratil 3 lugares, happy path ==")
+        print("== flow A: sofa reclinavel 3 lugares, happy path ==")
         phone = "5581999990001"
         r = send_msg(18099, phone, "Olá, boa tarde")
         check("greeting asks sofa or colchao", "sofá ou colchão" in r, r)
         check("greeting states Mon-Sat hours",
               "segunda a sábado" in r and "8h às 18h" in r, r)
         r = send_msg(18099, phone, "sofá")
-        check("asks sofa type", "retrátil" in r and "2 ou 3" in r, r)
-        r = send_msg(18099, phone, "retrátil, 3 lugares")
+        check("asks sofa type: fixo ou reclinável",
+              "fixo ou reclinável" in r, r)
+        r = send_msg(18099, phone, "reclinável, 3 lugares")
         check("price R$ 200 quoted", "R$ 200" in r, r)
+        check("sofa quote states 1 hour + drying 3-4h",
+              "1 hora" in r and "3 a 4 horas" in r, r)
         check("asks day/time after price", "8h às 18h" in r, r)
         svc_day = next_service_day()
         day_str = svc_day.strftime("%d/%m")
@@ -308,43 +330,50 @@ def main():
         check("slot accepted, asks address", "endereço" in r, r)
         r = send_msg(18099, phone, "Rua das Flores, 123, Boa Viagem, Recife")
         check("confirmation prompt has service/date/time/address/price",
-              all(s in r for s in ("retrátil", "3 lugares", day_str, "10:00",
+              all(s in r for s in ("reclinável", "3 lugares", day_str, "10:00",
                                    "Rua das Flores", "R$ 200")), r)
         r = send_msg(18099, phone, "sim")
         check("final confirmation message",
               all(s in r for s in ("Confirmado!", "10:00", "R$ 200",
                                    "By Clean")), r)
         b = bookings(18099)
-        check("booking recorded CONFIRMED, price 200",
+        check("booking recorded CONFIRMED, price 200, duration 60 min",
               len(b) == 1 and b[0]["status"] == "CONFIRMED"
               and b[0]["price"] == 200 and b[0]["hour"] == 10
+              and b[0].get("duration_minutes") == 60
               and b[0]["customer_phone"] == phone, json.dumps(b))
 
-        print("== flow B: colchao solteiro — price must NOT be invented ==")
+        print("== flow B: colchao solteiro — now R$ 100 (Daniel, 2026-12-06) ==")
         phone = "5581999990002"
         send_msg(18099, phone, "colchão")
         r = send_msg(18099, phone, "solteiro")
-        check("single mattress: price to confirm, no R$ invented",
-              "a confirmar" in r and "R$" not in r, r)
+        check("single mattress quoted R$ 100, 40 min + drying",
+              "R$ 100" in r and "40 minutos" in r and "3 a 4 horas" in r, r)
         send_msg(18099, phone, f"{next_service_day().strftime('%d/%m')} às 11h")
         send_msg(18099, phone, "Av. Agamenon Magalhães, 500, Recife")
         r = send_msg(18099, phone, "sim")
-        check("single mattress final msg says price to confirm",
-              "preço a confirmar" in r, r)
+        check("single mattress final msg confirms R$ 100",
+              "R$ 100" in r and "Confirmado!" in r, r)
         b = [x for x in bookings(18099) if x["customer_phone"] == phone]
-        check("single mattress booking is PENDING_PRICE, price null",
-              len(b) == 1 and b[0]["status"] == "PENDING_PRICE"
-              and b[0]["price"] is None, json.dumps(b))
+        check("single mattress booking CONFIRMED, price 100, duration 40",
+              len(b) == 1 and b[0]["status"] == "CONFIRMED"
+              and b[0]["price"] == 100 and b[0].get("duration_minutes") == 40,
+              json.dumps(b))
 
         print("== flow C: prices for other services ==")
         phone = "5581999990003"
         send_msg(18099, phone, "sofá")
-        r = send_msg(18099, phone, "normal 2 lugares")
-        check("sofa normal 2 -> R$ 150", "R$ 150" in r, r)
+        r = send_msg(18099, phone, "fixo 2 lugares")
+        check("sofa fixo 2 -> R$ 150", "R$ 150" in r, r)
         phone = "5581999990004"
         send_msg(18099, phone, "colchão")
         r = send_msg(18099, phone, "casal")
-        check("colchao casal -> R$ 180", "R$ 180" in r, r)
+        check("colchao casal -> R$ 180, 40 min + drying",
+              "R$ 180" in r and "40 minutos" in r and "3 a 4 horas" in r, r)
+        phone = "5581999990009"
+        send_msg(18099, phone, "sofá")
+        r = send_msg(18099, phone, "reclinável 2 lugares")
+        check("sofa reclinavel 2 -> R$ 160", "R$ 160" in r, r)
 
         print("== flow D: cancel ==")
         phone = "5581999990005"
@@ -352,7 +381,7 @@ def main():
         r = send_msg(18099, phone, "cancelar")
         check("cancel resets conversation", "Sem problemas" in r, r)
         r = send_msg(18099, phone, "sofá")
-        check("after cancel, flow restarts", "retrátil" in r, r)
+        check("after cancel, flow restarts", "reclinável" in r, r)
 
         print("== flow E: new hours — Sunday refused, Saturday slots, night ==")
         # Bot answers 24/7 (Daniel, 2026-12-05): no out-of-hours reply
@@ -365,7 +394,7 @@ def main():
         check("night greeting is the flow greeting, not out-of-hours",
               "sofá ou colchão" in r and "voltarmos" not in r, r)
         send_msg(18099, phone, "sofá")
-        send_msg(18099, phone, "normal 2 lugares")
+        send_msg(18099, phone, "fixo 2 lugares")
         r = send_msg(18099, phone, f"{sunday} às 10h")
         check("Sunday booking refused, Mon-Sat hours stated",
               "domingo" in r and "segunda a sábado" in r
@@ -378,25 +407,72 @@ def main():
               "endereço" in r, r)
         phone = "5581999990013"
         send_msg(18099, phone, "sofá")
-        send_msg(18099, phone, "normal 2 lugares")
+        send_msg(18099, phone, "fixo 2 lugares")
         r = send_msg(18099, phone, f"{saturday} às 17h")
         check("Saturday 17:00 (last start) accepted",
               "endereço" in r, r)
         phone = "5581999990014"
         send_msg(18099, phone, "sofá")
-        send_msg(18099, phone, "normal 2 lugares")
+        send_msg(18099, phone, "fixo 2 lugares")
         r = send_msg(18099, phone, f"{saturday} às 18h")
         check("Saturday 18:00 refused, asks day/time again",
               "Pode me dizer o dia e o horário?" in r
               and "endereço" not in r, r)
 
-        print("== http: 20 sequential POSTs on one reused connection ==")
+        print("== flow F: sofa type must be asked before quoting ==")
+        # Daniel (2026-12-06): the bot must ALWAYS ask fixo ou
+        # reclinável before quoting a sofa — never assume the type.
+        phone = "5581999990015"
+        r = send_msg(18099, phone, "sofá")
+        check("sofa question asks fixo ou reclinável",
+              "fixo ou reclinável" in r, r)
+        r = send_msg(18099, phone, "2 lugares")
+        check("seats without type -> asks type again, quotes NO price",
+              "fixo ou reclinável" in r and "R$" not in r, r)
+        r = send_msg(18099, phone, "fixo")
+        check("fixo 2 lugares quoted R$ 150 with duration + drying",
+              "R$ 150" in r and "1 hora" in r and "3 a 4 horas" in r, r)
+
+        print("== flow G: chairs (R$ 20 each) and armchairs ==")
+        phone = "5581999990016"
+        r = send_msg(18099, phone, "cadeira")
+        check("chairs: asks how many, R$ 20 each",
+              "Quantas cadeiras" in r and "R$ 20" in r, r)
+        r = send_msg(18099, phone, "6 cadeiras")
+        check("6 chairs quoted R$ 120, 60 min + drying",
+              "R$ 120" in r and "60 minutos" in r and "3 a 4 horas" in r, r)
+        send_msg(18099, phone, f"{next_service_day().strftime('%d/%m')} às 13h")
+        send_msg(18099, phone, "Rua Cadeiras, 10, Recife")
+        r = send_msg(18099, phone, "sim")
+        check("chairs booking confirmed",
+              "Confirmado!" in r and "6 cadeiras de mesa" in r
+              and "R$ 120" in r, r)
+        b = [x for x in bookings(18099) if x["customer_phone"] == phone]
+        check("chairs booking CONFIRMED, price 120, duration 60",
+              len(b) == 1 and b[0]["status"] == "CONFIRMED"
+              and b[0]["price"] == 120 and b[0].get("duration_minutes") == 60,
+              json.dumps(b))
+        phone = "5581999990017"
+        r = send_msg(18099, phone, "poltrona")
+        check("armchair: price to confirm, 60 min + drying, no R$ invented",
+              "a confirmar" in r and "60 minutos" in r
+              and "3 a 4 horas" in r and "R$" not in r, r)
+        send_msg(18099, phone, f"{next_service_day().strftime('%d/%m')} às 14h")
+        send_msg(18099, phone, "Rua Poltronas, 20, Recife")
+        r = send_msg(18099, phone, "sim")
+        check("armchair final msg says price to confirm",
+              "preço a confirmar" in r, r)
+        b = [x for x in bookings(18099) if x["customer_phone"] == phone]
+        check("armchair booking is PENDING_PRICE, price null, duration 60",
+              len(b) == 1 and b[0]["status"] == "PENDING_PRICE"
+              and b[0]["price"] is None and b[0].get("duration_minutes") == 60,
+              json.dumps(b))
         # Regression test for the live fault (2026-12-05): 4 of 9 POSTs
         # behind Render's proxy got no HTTP response. Every POST here
         # must return 200 with a body, on a single reused connection.
         phone = "5581999990010"
         svc = next_service_day().strftime("%d/%m")
-        cycle = ["oi", "sofá", "normal 2", f"{svc} às 12h",
+        cycle = ["oi", "sofá", "fixo 2", f"{svc} às 12h",
                  "Rua Rep, 1, Recife", "sim"]
         conn = None
         statuses = []
@@ -434,13 +510,13 @@ def main():
                   encoding="utf-8") as f:
             f.write(json.dumps({
                 "customer_phone": "5581999990008",
-                "service_label": "sofá retrátil de 3 lugares",
+                "service_label": "sofá reclinável de 3 lugares",
                 "price": 200, "date": "2026-12-20", "hour": 10,
                 "address": "Rua Inbox, 99, Recife",
                 "status": "CONFIRMED"}, ensure_ascii=False) + "\n")
         status, body = http_get(18099, "/inbox?key=test-inbox-key-123")
         check("inbox page shows booking (service, price, date, address)",
-              all(s in body for s in ("sofá retrátil de 3 lugares", "R$ 200",
+              all(s in body for s in ("sofá reclinável de 3 lugares", "R$ 200",
                                       "2026-12-20", "Rua Inbox, 99",
                                       "5581999990008")), body[:800])
     finally:
@@ -498,7 +574,7 @@ def main():
     try:
         phone = "5581999990006"
         send_msg(18100, phone, "sofá")
-        send_msg(18100, phone, "normal 2 lugares")
+        send_msg(18100, phone, "fixo 2 lugares")
         # Mon 2026-12-07 16:00-18:00 is the BM training on Daniel's calendar.
         r = send_msg(18100, phone, "07/12 às 16h")
         check("busy slot 07/12 16h rejected (BM training on calendar)",

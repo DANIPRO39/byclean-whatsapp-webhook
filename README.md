@@ -13,7 +13,8 @@ By Clean. Python 3 puro, sem dependências externas.
   diz que ele já está numa conta do WhatsApp Business em outro portfólio.
   **Não registrar nem excluir nada antes de Daniel fazer backup das
   conversas e confirmar a exclusão da conta no app do celular.**
-- ✅ Backend pronto e testado localmente (45 testes, todos passando).
+- ✅ Backend pronto e testado localmente (95 testes, todos passando,
+  2026-12-06).
 - ✅ Webhook inscrito na Meta (2026-12-05 16:53) e token permanente
   configurado no Render; `DRY_RUN=1` ainda ligado.
 - ⚠️ Falha encontrada no teste ao vivo (dry-run, 2026-12-05 ~16:55):
@@ -77,10 +78,13 @@ curl http://127.0.0.1:8080/_debug/outbox
 cat bookings.jsonl
 ```
 
-O fluxo completo testado em `test_server.py`: saudação → sofá/colchão →
-tipo/tamanho → preço → dia/hora → endereço → confirmação ("sim") →
-agendamento registrado. O robô atende e agenda 24 horas por dia; o
-serviço é de segunda a sábado, 08:00–18:00 (domingo recusado).
+O fluxo completo testado em `test_server.py`: saudação → sofá/colchão/
+cadeiras/poltronas → tipo/tamanho/quantidade → preço → dia/hora →
+endereço → confirmação ("sim") → agendamento registrado. O robô
+atende e agenda 24 horas por dia; o serviço é de segunda a sábado,
+08:00–18:00 (domingo recusado). Todo orçamento informa a duração do
+serviço (sofá 1 hora, colchão 40 minutos, cadeiras/poltronas
+60 minutos) e o tempo de secagem (3 a 4 horas).
 
 ## Variáveis de ambiente
 
@@ -99,19 +103,24 @@ serviço é de segunda a sábado, 08:00–18:00 (domingo recusado).
 
 ## Preços e regras (do fluxo aprovado)
 
-- Sofá normal 2 lugares R$ 150 · 3 lugares R$ 200
-- Sofá retrátil 2 lugares R$ 160 · 3 lugares R$ 200
+- Sofá fixo 2 lugares R$ 150 · 3 lugares R$ 200
+- Sofá reclinável 2 lugares R$ 160 · 3 lugares R$ 200
 - Colchão casal R$ 180
-- **Colchão solteiro: preço NÃO informado — o servidor nunca inventa
+- Colchão solteiro R$ 100 (confirmado por Daniel em 2026-12-06)
+- Cadeiras de mesa R$ 20 cada (confirmado por Daniel em 2026-12-06)
+- **Poltronas: preço NÃO informado — o servidor nunca inventa
   um valor.** O cliente recebe "preço a confirmar" e o agendamento fica
   com status `PENDING_PRICE` para Daniel confirmar.
-- Horário: atendimento automático **24 horas por dia** (o robô responde
-  e agenda a qualquer hora). Serviço de higienização: **segunda a sábado,
-  08:00–18:00**, 1 hora por serviço, slots de hora em hora, último início
-  17:00. **Domingo não há serviço** — o robô recusa domingo e oferece
-  outro dia. Slot ocupado no calendário → o servidor pede outro horário.
-  Se a checagem do calendário falhar, o agendamento fica
-  `PENDING_CALENDAR`.
+- **Duração do serviço (Daniel, 2026-12-06): sofá 1 hora, colchão
+  40 minutos, cadeiras/poltronas 60 minutos.** O agendamento registra
+  `duration_minutes` em `bookings.jsonl`. Os slots continuam de hora
+  em hora (último início 17:00).
+- **Secagem: sempre em torno de 3 a 4 horas.** O robô informa o tempo
+  de secagem **sempre que envia um orçamento** (e repete na confirmação).
+- **Sofá: o robô SEMPRE pergunta se é fixo ou reclinável antes de
+  orçar** (Daniel, 2026-12-06) — o preço de 2 lugares muda (fixo R$ 150,
+  reclinável R$ 160). Nunca assume o tipo: se o cliente disser só o
+  número de lugares, o robô pergunta o tipo de novo, sem orçar.
 
 ## O que ainda falta para ir ao ar
 
@@ -135,7 +144,9 @@ serviço é de segunda a sábado, 08:00–18:00 (domingo recusado).
      conta no app é o caminho esperado para liberar o número.
 5. **Verificação da empresa** — o portfólio "Byclean" está como
    "não verificado"; pode ser exigida para uso em larga escala.
-6. **Preço do colchão solteiro** — ainda sem resposta de Daniel.
+6. **Preço das poltronas** — ainda sem resposta de Daniel (colchão
+   solteiro R$ 100 e cadeiras de mesa R$ 20 cada foram confirmados
+   em 2026-12-06 e já estão no robô).
 
 ## Privacidade
 
@@ -210,38 +221,32 @@ nem o token. A linha de dry-run antiga, que imprimia o texto da
 resposta (e podia incluir o endereço do cliente), foi trocada por
 apenas destinatário + tamanho.
 
-## Testes (resultado 2026-12-05)
+## Testes (resultado 2026-12-06)
 
 ```
 $ python3 test_server.py
-60 checks no total (55 anteriores + 5 novos da página /privacy)
-+ 7 novos da caixa de entrada /inbox (403 sem chave, 403 com chave
-errada, 200 com a chave certa, registro da mensagem recebida e da
-resposta, exibição da mensagem e do agendamento na página)
+95 passed, 0 failed (rodada duas vezes)
 ```
 
-Nota (atualizada 2026-12-05): desde a mudança de horário, os testes de
-fluxo passam a qualquer hora — o robô atende 24/7 e não há mais a
-resposta automática de fora de horário que fazia os testes de fluxo
-falharem depois das 18h. O único teste que continua dependendo do
-relógio/calendário é o do slot ocupado 07/12 16h (treino BM no
-Google Calendar de Daniel): em 05/12/2026 às ~19h, rodando com o
-relógio do servidor deslocado para dentro do horário, foram 59/60; a
-única falha foi esse teste, que depende do fuso (o treino BM é
-16:00–17:00 em America/Recife e o deslocamento mudou a janela da
-consulta — confirmado via freebusy direto que o slot está ocupado
-em America/Recife). Os 5 testes novos da página `/privacy`
-passaram nos dois modos.
-
-Cobertura: verificação do webhook (sucesso e token errado → 403);
-fluxo completo do sofá retrátil 3 lugares (R$ 200) até a confirmação e
-o registro do agendamento; colchão solteiro sem inventar preço
-(`PENDING_PRICE`); preços do sofá normal 2 lugares (R$ 150) e do
-colchão casal (R$ 180); cancelamento e reinício; checagem real de
+Cobertura atual: verificação do webhook; fluxo do sofá reclinável
+3 lugares (R$ 200) até a confirmação; colchão solteiro R$ 100;
+cadeiras de mesa R$ 20 cada (6 cadeiras → R$ 120); poltrona sem
+inventar preço (`PENDING_PRICE`); pergunta obrigatória "fixo ou
+reclinável" antes de orçar sofá (sem tipo, não orça); duração e
+tempo de secagem em todos os orçamentos (sofá 1 hora, colchão
+40 minutos, cadeiras/poltronas 60 minutos; secagem 3 a 4 horas) e
+`duration_minutes` registrado em cada agendamento; preços do sofá
+fixo 2 lugares (R$ 150), reclinável 2 lugares (R$ 160) e do colchão
+casal (R$ 180); cancelamento e reinício; checagem real de
 disponibilidade no Google Calendar — slot ocupado 07/12 16h (treino
-BM) recusado, slot livre 07/12 14h aceito. Dois bugs foram encontrados
-e corrigidos durante os testes (deadlock no registro do agendamento e
-`parse_hour` aceitando `10:30`).
+BM) recusado, slot livre 07/12 14h aceito.
+
+Notas antigas (2026-12-05): os testes de fluxo passam a qualquer
+hora — o robô atende 24/7 e não há mais a resposta automática de
+fora de horário que fazia os testes de fluxo falharem depois das
+18h. O único teste que continua dependendo do relógio/calendário é
+o do slot ocupado 07/12 16h (treino BM no Google Calendar de
+Daniel).
 
 Também coberto: **log de entrega** — status update `sent` e `failed`
 (com `error=131026`) retornam 200 sem gerar resposta nem agendamento,

@@ -17,11 +17,15 @@ Endpoints:
 Conversation flow (see ../files/fluxo-atendimento-whatsapp.md):
   service -> size/type -> price -> day/time -> address -> confirmation
   The bot answers and takes bookings 24/7. The cleaning service runs
-  Monday-Saturday 08:00-18:00 America/Recife, 1 hour per service,
-  hourly slots, last start 17:00. No service on Sunday.
+  Monday-Saturday 08:00-18:00 America/Recife, hourly slots, last
+  start 17:00. No service on Sunday.
+  Service durations (Daniel, 2026-12-06): sofa 1 hour, mattress
+  40 minutes, chairs/armchairs 60 minutes. Drying time is always
+  3-4 hours and must be stated whenever a price/quote is sent.
   Prices (BRL): sofa 2 seats R$150, sofa 3 seats R$200,
   reclining sofa 2 seats R$160, reclining sofa 3 seats R$200,
-  double mattress R$180. Single mattress price UNKNOWN — never invented;
+  double mattress R$180, single mattress R$100, dining chairs
+  R$20 each. Armchairs (poltronas) price UNKNOWN — never invented;
   the customer is told to wait for confirmation and the booking is
   recorded as PENDING_PRICE.
 
@@ -92,13 +96,16 @@ GWS_CLI = "/opt/hatch/bin/hatch_gws_cli"
 
 # ---------------------------------------------------------------- prices/flow
 PRICES = {
-    ("sofa", "normal", 2): 150,
-    ("sofa", "normal", 3): 200,
-    ("sofa", "retratil", 2): 160,
-    ("sofa", "retratil", 3): 200,
+    ("sofa", "fixo", 2): 150,
+    ("sofa", "fixo", 3): 200,
+    ("sofa", "reclinavel", 2): 160,
+    ("sofa", "reclinavel", 3): 200,
     ("colchao", "casal", None): 180,
-    # ("colchao", "solteiro", None): UNKNOWN — never invent a price.
+    ("colchao", "solteiro", None): 100,
+    # Dining chairs are priced per unit (R$ 20 each), not in this table.
+    # Armchairs (poltronas): price UNKNOWN — never invented.
 }
+CHAIR_PRICE_EACH = 20
 
 GREETING = ("Olá! Aqui é da By Clean 🧼 O que você precisa higienizar, "
             "sofá ou colchão? Atendemos de segunda a sábado, das 8h às 18h, "
@@ -106,19 +113,52 @@ GREETING = ("Olá! Aqui é da By Clean 🧼 O que você precisa higienizar, "
 # No out-of-hours auto-reply anymore: the bot answers and takes bookings
 # 24/7 (Daniel, 2026-12-05). Only the service itself is limited to
 # Monday-Saturday 08:00-18:00 — Sundays are refused in the day/time step.
-ASK_SOFA = "É sofá normal ou retrátil? E de quantos lugares — 2 ou 3?"
+
+# Service durations in minutes (Daniel, 2026-12-06). Booking slots stay
+# hourly (last start 17:00) — the duration is what the cleaning itself
+# takes. The drying time is always ~3-4 hours and must be stated
+# whenever a price/quote is sent to the client.
+DURATIONS_MINUTES = {
+    "sofa": 60,
+    "colchao": 40,
+    "cadeira": 60,
+}
+DURATIONS_PT = {
+    "sofa": "1 hora",
+    "colchao": "40 minutos",
+    "cadeira": "60 minutos",
+}
+DRYING_TIME = "o tempo de secagem é de 3 a 4 horas"
+
+
+def duration_sentence(service):
+    """Duration + drying time for a quote, e.g.
+    'A higienização leva 1 hora e o tempo de secagem é de 3 a 4 horas.'
+    Unknown service -> drying time only (never invent a duration)."""
+    label = DURATIONS_PT.get(service)
+    if label:
+        return f"A higienização leva {label} e {DRYING_TIME}."
+    return f"{DRYING_TIME.capitalize()}."
+
+
+ASK_SOFA = ("Seu sofá é fixo ou reclinável? E de quantos lugares — "
+            "2 ou 3?")
 ASK_MATTRESS = "É colchão de casal ou de solteiro?"
+ASK_CHAIRS_COUNT = "Quantas cadeiras de mesa são? Cada uma fica R$ 20."
 ASK_DAY_TIME = (
     "Qual dia e horário você prefere? Atendemos de segunda a sábado, "
-    "das 8h às 18h, e cada higienização leva 1 hora."
+    "das 8h às 18h."
 )
 SUNDAY_REFUSAL = (
     "No domingo não atendemos — nosso serviço é de segunda a sábado, "
     "das 8h às 18h. Pode escolher outro dia?"
 )
 ASK_ADDRESS = "Qual o endereço do atendimento?"
-SINGLE_MATTRESS_WAIT = (
-    "O colchão de solteiro está com o preço a confirmar — vou deixar seu "
+# Armchairs (poltronas): price UNKNOWN — never invented; booking is
+# recorded as PENDING_PRICE for Daniel to confirm.
+POLTRONA_WAIT = (
+    "A higienização de poltronas leva 60 minutos e o tempo de secagem é "
+    "de 3 a 4 horas. O preço está a confirmar — vou deixar seu "
     "agendamento registrado e te confirmo o valor assim que possível. "
     "Pode me dizer qual dia e horário você prefere?"
 )
@@ -335,9 +375,11 @@ def render_inbox():
     brows = []
     for b in bookings:
         price = money(b["price"]) if b.get("price") else "preço a confirmar"
+        dur = (f" · {b['duration_minutes']} min" if b.get("duration_minutes")
+               else "")
         brows.append(
             f'<div class="booking"><b>{html.escape(b.get("service_label", ""))}</b> — '
-            f'{html.escape(price)}<br>'
+            f'{html.escape(price)}{html.escape(dur)}<br>'
             f'{html.escape(str(b.get("date", "")))} às '
             f'{html.escape(str(b.get("hour", "")))}:00<br>'
             f'{html.escape(b.get("address", ""))}<br>'
@@ -532,10 +574,15 @@ def parse_day_and_hour(text, today=None):
 
 def service_label(state):
     if state.get("service") == "sofa":
-        kind = "retrátil" if state.get("sofa_kind") == "retratil" else "normal"
+        kind = "reclinável" if state.get("sofa_kind") == "reclinavel" else "fixo"
         return f"sofá {kind} de {state.get('seats')} lugares"
     if state.get("service") == "colchao":
         return "colchão de casal" if state.get("mattress_kind") == "casal" else "colchão de solteiro"
+    if state.get("service") == "cadeira":
+        count = state.get("chairs_count")
+        if count:
+            return f"{count} cadeiras de mesa"
+        return "cadeiras/poltronas"
     return state.get("service", "")
 
 
@@ -568,33 +615,74 @@ def handle_message(phone, text, profile_name=None):
             elif "colchao" in incoming:
                 conv.update(service="colchao", step="ask_mattress_type")
                 reply = ASK_MATTRESS
+            elif "cadeira" in incoming:
+                conv.update(service="cadeira", step="ask_chairs_count")
+                reply = ASK_CHAIRS_COUNT
+            elif "poltrona" in incoming:
+                conv.update(service="cadeira", price=None,
+                            duration_minutes=60,
+                            step="ask_day_time_pending_price")
+                reply = POLTRONA_WAIT
             else:
                 reply = GREETING
 
         elif step == "ask_sofa_type":
-            kind = "retratil" if "retratil" in incoming else "normal"
+            # Daniel (2026-12-06): ALWAYS ask fixo ou reclinável before
+            # quoting — the 2-seat price differs (fixo R$ 150,
+            # reclinável R$ 160). Never assume a type the client did
+            # not state. Type and seats may arrive in separate
+            # messages, so remember each partial answer.
+            if "reclin" in incoming or "retratil" in incoming:
+                conv["sofa_kind"] = "reclinavel"
+            elif "fixo" in incoming:
+                conv["sofa_kind"] = "fixo"
             m = re.search(r"\b([23])\b", incoming)
-            if not m:
-                reply = "Só pra confirmar: é sofá normal ou retrátil, de 2 ou 3 lugares?"
+            if m:
+                conv["seats"] = int(m.group(1))
+            kind = conv.get("sofa_kind")
+            seats = conv.get("seats")
+            if kind is None or seats is None:
+                reply = ("Só pra confirmar: seu sofá é fixo ou reclinável, "
+                         "de 2 ou 3 lugares?")
             else:
-                seats = int(m.group(1))
-                conv.update(sofa_kind=kind, seats=seats)
+                conv.update(duration_minutes=60)
                 price = PRICES[("sofa", kind, seats)]
                 conv.update(price=price, step="ask_day_time")
-                label = "retrátil" if kind == "retratil" else "normal"
+                label = "reclinável" if kind == "reclinavel" else "fixo"
                 reply = (
                     f"Perfeito! Higienização do sofá {label} de {seats} lugares "
-                    f"fica {money(price)}. {ASK_DAY_TIME}"
+                    f"fica {money(price)}. {duration_sentence('sofa')} "
+                    f"{ASK_DAY_TIME}"
+                )
+
+        elif step == "ask_chairs_count":
+            m = re.search(r"\b(\d{1,2})\b", incoming)
+            if not m or int(m.group(1)) < 1:
+                reply = ASK_CHAIRS_COUNT
+            else:
+                count = int(m.group(1))
+                price = CHAIR_PRICE_EACH * count
+                conv.update(chairs_count=count, price=price,
+                            duration_minutes=60, step="ask_day_time")
+                reply = (
+                    f"Perfeito! Higienização de {count} cadeiras de mesa "
+                    f"fica {money(price)}. {duration_sentence('cadeira')} "
+                    f"{ASK_DAY_TIME}"
                 )
 
         elif step == "ask_mattress_type":
             if "solteiro" in incoming:
-                conv.update(mattress_kind="solteiro", price=None,
-                            step="ask_day_time_pending_price")
-                reply = SINGLE_MATTRESS_WAIT
+                conv.update(mattress_kind="solteiro", price=100,
+                            duration_minutes=40, step="ask_day_time")
+                reply = (f"Perfeito! Higienização do colchão de solteiro "
+                         f"fica R$ 100. {duration_sentence('colchao')} "
+                         f"{ASK_DAY_TIME}")
             elif "casal" in incoming:
-                conv.update(mattress_kind="casal", price=180, step="ask_day_time")
-                reply = f"Perfeito! Higienização do colchão de casal fica R$ 180. {ASK_DAY_TIME}"
+                conv.update(mattress_kind="casal", price=180,
+                            duration_minutes=40, step="ask_day_time")
+                reply = (f"Perfeito! Higienização do colchão de casal fica "
+                         f"R$ 180. {duration_sentence('colchao')} "
+                         f"{ASK_DAY_TIME}")
             else:
                 reply = ASK_MATTRESS
 
@@ -644,6 +732,7 @@ def handle_message(phone, text, profile_name=None):
                 reply = (
                     f"Confirmado! {label} no dia {conv['date'][8:10]}/{conv['date'][5:7]}, "
                     f"às {conv['hour']:02d}:00, no endereço {address}{price_txt}. "
+                    f"{duration_sentence(conv.get('service'))} "
                     "Está certo? Responda \"sim\" para confirmar ou \"cancelar\"."
                 )
 
@@ -655,6 +744,7 @@ def handle_message(phone, text, profile_name=None):
                     "service": conv.get("service"),
                     "service_label": service_label(conv),
                     "price": conv.get("price"),
+                    "duration_minutes": conv.get("duration_minutes"),
                     "date": conv.get("date"),
                     "hour": conv.get("hour"),
                     "address": conv.get("address"),
@@ -675,6 +765,7 @@ def handle_message(phone, text, profile_name=None):
                 reply = (
                     f"Confirmado! {label} no dia {conv['date'][8:10]}/{conv['date'][5:7]}, "
                     f"às {conv['hour']:02d}:00, no endereço {conv['address']}{price_txt}. "
+                    f"{duration_sentence(conv.get('service'))} "
                     "Qualquer mudança é só chamar aqui. Obrigado por escolher a By Clean!"
                 )
                 return reply
