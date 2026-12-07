@@ -309,6 +309,7 @@ def main():
         status, body = http_get(18099, "/inbox?key=test-inbox-key-123")
         check("inbox page shows incoming text + sender",
               phone_inbox in body and "sofá" in body, body[:500])
+
         print("== http: POST /send is key-protected and sends (follow-up) ==")
         nudge_phone = "5581999990010"
         nudge_text = "Oi! Você conseguiu ver minha mensagem?"
