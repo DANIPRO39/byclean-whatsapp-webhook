@@ -110,8 +110,11 @@ PRICES = {
 CHAIR_PRICE_EACH = 20
 
 GREETING = ("Olá! Aqui é da By Clean 🧼 O que você precisa higienizar, "
-            "sofá ou colchão? Atendemos de segunda a sábado, das 8h às 18h, "
-            "e você pode agendar por aqui a qualquer hora.")
+            "sofá ou colchão?")
+# Daniel, 2026-12-06: the greeting must NOT mention the service hours
+# ("Atendemos de segunda a sábado, das 8h às 18h") — only what the
+# client needs cleaned. Hours/days are given only at the scheduling
+# step (ASK_DAY_TIME), when the client is about to book.
 # No out-of-hours auto-reply anymore: the bot answers and takes bookings
 # 24/7 (Daniel, 2026-12-05). Only the service itself is limited to
 # Monday-Saturday 08:00-18:00 — Sundays are refused in the day/time step.
