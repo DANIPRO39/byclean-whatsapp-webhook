@@ -251,10 +251,10 @@ def main():
     check("service day: Saturday", server.is_service_day(date(2026, 12, 5)))
     check("service day: Monday", server.is_service_day(date(2026, 12, 7)))
     check("no service: Sunday", not server.is_service_day(date(2026, 12, 6)))
-    check("greeting states Mon-Sat hours + booking anytime",
-          "segunda a sábado" in server.GREETING
-          and "8h às 18h" in server.GREETING
-          and "qualquer hora" in server.GREETING, server.GREETING)
+    check("greeting asks only what to clean, no hours mentioned",
+          "sofá ou colchão" in server.GREETING
+          and "segunda a sábado" not in server.GREETING
+          and "8h às 18h" not in server.GREETING, server.GREETING)
 
     print("== http: verification + health ==")
     proc1 = start_server(18099, "0")
@@ -314,8 +314,8 @@ def main():
         phone = "5581999990001"
         r = send_msg(18099, phone, "Olá, boa tarde")
         check("greeting asks sofa or colchao", "sofá ou colchão" in r, r)
-        check("greeting states Mon-Sat hours",
-              "segunda a sábado" in r and "8h às 18h" in r, r)
+        check("greeting does NOT state hours (hours only at scheduling)",
+              "segunda a sábado" not in r and "8h às 18h" not in r, r)
         r = send_msg(18099, phone, "sofá")
         check("asks sofa type: fixo ou reclinável",
               "fixo ou reclinável" in r, r)
