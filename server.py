@@ -937,7 +937,7 @@ class Handler(BaseHTTPRequestHandler):
             if not INBOX_KEY or not key or not hmac.compare_digest(key, INBOX_KEY):
                 return self._send(403, "forbidden")
             try:
-                length = int(self.headers.get("Content-Length" or 0)
+                length = int(self.headers.get("Content-Length") or 0)
                              except ValueError:
                 return self._send(400, "invalid content-length")
             raw = self.rfile.read(length) if length else b""
