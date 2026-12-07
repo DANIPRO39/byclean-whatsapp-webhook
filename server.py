@@ -12,6 +12,10 @@ Endpoints:
   GET  /inbox     Owner's inbox (Daniel only): incoming/outgoing messages
                   and bookings, newest first. Requires ?key=<INBOX_KEY>;
                   returns 403 unless INBOX_KEY is set and matches.
+  POST /send      Send a message to a customer (used by the follow-up cron
+                  to nudge clients who got the greeting but never replied).
+                  Requires ?key=<INBOX_KEY> and JSON {"to": phone,
+                  "text": message}. Same key as /inbox; 403 without it.
   GET  /_debug/outbox   (DRY_RUN=1 only) messages the server would have sent
 
 Conversation flow (see ../files/fluxo-atendimento-whatsapp.md):
@@ -922,8 +926,36 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, "not found")
 
     def _do_post(self):
-        from urllib.parse import urlparse
-        if urlparse(self.path).path != "/webhook":
+        from urllib.parse import urlparse, parse_qs
+        parsed = urlparse(self.path)
+        if parsed.path == "/send":
+            # Follow-up sender (Daniel, 2026-12-06): lets the follow-up
+            # cron nudge a client who got the greeting but never replied.
+            # Same INBOX_KEY as GET /inbox — never open by default.
+            qs = parse_qs(parsed.query)
+            key = qs.get("key", [""])[0]
+            if not INBOX_KEY or not key or not hmac.compare_digest(key, INBOX_KEY):
+                return self._send(403, "forbidden")
+            try:
+                length = int(self.headers.get("Content-Length" or 0)
+                             except ValueError:
+                return self._send(400, "invalid content-length")
+            raw = self.rfile.read(length) if length else b""
+            try:
+                body = json.loads(raw or b"{}")
+                             except json.JSONDecodeError:
+                return self._send(400, "invalid json")
+            to = str(body.get("to", "")).strip()
+            text = str(body.get("text", "")).strip()
+            if not to.isdigit() or not 8 <= len(to) <= 15:
+                return self._send(400, "invalid 'to'")
+            if not text or len(text) > 4096:
+                return self._send(400, "invalid 'text'")
+            result = send_whatsapp(to, text)
+            if isinstance(result, dict) and result.get("error") is not None:
+                return self._send(502, json.dumps({"ok": False, "error": str(result.get("error"))[:200]}), "application/json")
+            return self._send(200, json.dumps({"ok": True, "to": to}, ensure_ascii=False), "application/json")
+        if parsed.path != "/webhook":
             return self._send(404, "not found")
         try:
             length = int(self.headers.get("Content-Length") or 0)
