@@ -309,6 +309,27 @@ def main():
         status, body = http_get(18099, "/inbox?key=test-inbox-key-123")
         check("inbox page shows incoming text + sender",
               phone_inbox in body and "sofá" in body, body[:500])
+        print("== http: POST /send is key-protected and sends (follow-up) ==")
+        nudge_phone = "5581999990010"
+        nudge_text = "Oi! Você conseguiu ver minha mensagem?"
+        status, _ = http_post(18099, "/send", {"to": nudge_phone, "text": nudge_text})
+        check("POST /send without key -> 403", status == 403)
+        status, _ = http_post(18099, "/send?key=wrong-key", {"to": nudge_phone, "text": nudge_text})
+        check("POST /send with wrong key -> 403", status == 403)
+        status, _ = http_post(18099, "/send?key=test-inbox-key-123", {"to": nudge_phone})
+        check("POST /send without text -> 400", status == 400)
+        status, _ = http_post(18099, "/send?key=test-inbox-key-123", {"to": "abc", "text": nudge_text})
+        check("POST /send with invalid phone -> 400", status == 400)
+        status, body = http_post(18099, "/send?key=test-inbox-key-123", {"to": nudge_phone, "text": nudge_text})
+        check("POST /send with key -> 200", status == 200, body[:200])
+        sent = outbox(18099)
+        check("nudge recorded in outbox (dry-run)",
+              any(o.get("to") == nudge_phone and nudge_text in o.get("text", "") for o in sent),
+              json.dumps(sent)[:500])
+        entries = inbox_entries(18099)
+        check("nudge recorded in inbox.jsonl as outgoing",
+              any(e["dir"] == "out" and e["phone"] == nudge_phone
+                  and nudge_text in e.get("text", "") for e in entries))
 
         print("== flow A: sofa reclinavel 3 lugares, happy path ==")
         phone = "5581999990001"
