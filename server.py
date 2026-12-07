@@ -938,12 +938,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, "forbidden")
             try:
                 length = int(self.headers.get("Content-Length") or 0)
-                             except ValueError:
+          except ValueError:
                 return self._send(400, "invalid content-length")
             raw = self.rfile.read(length) if length else b""
             try:
                 body = json.loads(raw or b"{}")
-                             except json.JSONDecodeError:
+              except json.JSONDecodeError:
                 return self._send(400, "invalid json")
             to = str(body.get("to", "")).strip()
             text = str(body.get("text", "")).strip()
